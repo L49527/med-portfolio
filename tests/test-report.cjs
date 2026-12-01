@@ -117,3 +117,20 @@ vm.runInContext("pendingOnly = false", context);
 assert.equal(vm.runInContext("recordScoreHtml({type:'單站評量',title:'跨領域課程訓練學習紀錄表_醫事放射師',scoreRaw:''})", context), '');
 assert.equal(vm.runInContext("isPendingRecord({type:'單站評量',title:'跨領域課程訓練學習紀錄表_醫事放射師',scoreRaw:''})", context), false);
 console.log('PASS: interdisciplinary learning records are not marked 未評');
+
+// Radiotherapy forms are grouped by instrument, not by the hospital/department prefix of the title.
+assert.equal(vm.runInContext("reportGroupName({type:'Mini-CEX',title:'輔大醫院放射腫瘤科_迷你臨床演練評估表(mini-CEX)',instrumentType:'放射治療'})", context), '放射治療');
+assert.notEqual(vm.runInContext("getSmartGroupName({type:'EPA',title:'EPA9-測試',instrumentType:'放射治療'})", context), '放射治療', 'EPA keeps ignoring the exporter default');
+console.log('PASS: radiotherapy forms grouped as 放射治療');
+
+// A reflection report that does carry a score still shows it.
+assert.match(vm.runInContext("recordScoreHtml({type:'單站評量',title:'心得報告-核子醫學科',scoreRaw:'90'})", context), /90/);
+console.log('PASS: scoreless-type forms still show a real score');
+
+// DOPS 學前／學後 forms are a training-stage group (not a body part named after the instrument); 學中 sits beside the parts.
+assert.equal(vm.runInContext("getSmartGroupName({type:'DOPS',title:'DOPS-學前訓練-影像醫學科',instrumentType:'一般診斷攝影-第一季'})", context), '學前／學後');
+assert.equal(vm.runInContext("getSmartGroupName({type:'DOPS',title:'DOPS-學中訓練-影像醫學科',instrumentType:'Mammo'})", context), '學中');
+assert.equal(vm.runInContext("getSmartGroupName({type:'DOPS',title:'DOPS-胸腹部-影像醫學科',instrumentType:'CT'})", context), '胸腹部');
+assert.equal(vm.runInContext("reportItemName({type:'DOPS',title:'DOPS-學後訓練-影像醫學科',instrumentType:'CT'})", context), 'CT 學前／學後');
+assert.notEqual(vm.runInContext("getSmartGroupName({title:'DOPS-學前訓練-影像醫學科'})", context), '學前／學後', 'instrument guessing is unchanged');
+console.log('PASS: DOPS stage forms grouped as 學前／學後 and 學中');

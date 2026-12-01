@@ -546,17 +546,7 @@ function generateExhibitionDashboard({ refreshSelector = true, reportRecords } =
         // 依日期從舊到新排序，「第 N 次」才會和評量順序一致
         const sData = [...studentGroups[sName]].sort(byDate);
         if (reportSections.has('overview')) createOverviewPage(sName, sData);
-        if (reportSections.has('charts')) {
-            renderMilestoneCharts(sName, sData);
-            renderEpaCharts(sName, sData);
-            renderDopsCharts(sName, sData);
-            ['Mini-CEX', 'CbD', '實習總評量表'].forEach(type =>
-                renderSkillCharts(sName, type, sData.filter(record => record.type === type)));
-            renderExamCharts(sName, sData);
-            renderBasicCourseCharts(sName, sData);
-            renderSurveyCharts(sName, sData);
-            renderStageCharts(sName, sData);
-        }
+        if (reportSections.has('charts')) renderDepartmentCharts(sName, sData);
         if (reportSections.has('feedback')) createFeedbackTrackingPage(sName, sData);
         sData.filter(record => !CHART_TYPES.has(record.type))
             .filter(record => reportSections.has(record.type === '輔導紀錄' ? 'counseling' : 'records'))
@@ -567,6 +557,39 @@ function generateExhibitionDashboard({ refreshSelector = true, reportRecords } =
 
     const chartCards = grid.querySelectorAll('.chart-card');
     grid.className = (chartCards.length === 1) ? "grid grid-cols-1 gap-8" : "grid grid-cols-1 lg:grid-cols-2 gap-8";
+}
+
+// Charts per department (影像醫學科 → 放射腫瘤科 → 核子醫學科, in rotation order), each under its own heading.
+// A student seen in a single department keeps the plain titles and no heading.
+function renderDepartmentCharts(sName, sData) {
+    const grid = document.getElementById('chartGrid');
+    const firstDate = list => list.map(record => record.date).sort()[0] || '';
+    const departments = groupBy(sData, reportDepartment);
+    const names = Object.keys(departments).sort((a, b) => firstDate(departments[a]).localeCompare(firstDate(departments[b])));
+    const split = names.length > 1;
+    names.forEach(dept => {
+        const data = departments[dept];
+        const label = split ? `${sName}・${dept}` : sName;
+        let heading = null;
+        if (split) {
+            heading = document.createElement('div');
+            heading.className = 'report-dept-heading';
+            heading.innerHTML = `<h2>${escapeAssessmentText(dept)}</h2><p>${escapeAssessmentText(sName)} · ${data.length} 筆紀錄</p>`;
+            grid.appendChild(heading);
+        }
+        const before = grid.children.length;
+        renderMilestoneCharts(label, data);
+        renderEpaCharts(label, data);
+        renderDopsCharts(label, data);
+        ['Mini-CEX', 'CbD', '實習總評量表'].forEach(type =>
+            renderSkillCharts(label, type, data.filter(record => record.type === type)));
+        renderExamCharts(label, data);
+        renderBasicCourseCharts(label, data);
+        renderSurveyCharts(label, data);
+        renderStageCharts(label, data);
+        // A department with no charts (only text records) gets no empty heading.
+        if (heading && grid.children.length === before) heading.remove();
+    });
 }
 
 // Each rotation (instrument) starts its own Milestone series, so progress is read within a rotation.
@@ -629,25 +652,39 @@ function renderEpaCharts(sName, sData) {
         });
     });
 
-    // Summary: the latest level of every instrument, in the order the rotations happened.
-    // Skipped only when a single instrument already has its own trend chart.
+    // Summary: one chart per department (影像醫學科／放射腫瘤科／核子醫學科), each with the latest level of
+    // its instruments in rotation order. A department whose only instrument has a trend chart is skipped.
     const firstDate = list => list.map(record => record.date).sort()[0] || '';
-    const instNames = Object.keys(instGroups).sort((a, b) => firstDate(instGroups[a]).localeCompare(firstDate(instGroups[b])));
-    if (instNames.length === 1 && instGroups[instNames[0]].length > 1) return;
-    const latestOf = inst => [...instGroups[inst]].sort(byDate).pop();
-    const labels = instNames.map(inst => {
-        const list = instGroups[inst];
-        return [inst, `第 ${list.length} 次 ${shortDate(latestOf(inst).date)}`];
-    });
-    // Short rotations (some UGY/PGY stations) assess only OPA 1, so a blank OPA is not an unscored one:
-    // it gets no bar and no gap (skipNull), and an OPA blank for every instrument is left out.
-    const latest = [1, 2, 3].map(j => ({
-        label: `OPA ${j}`,
-        data: instNames.map(inst => opaValue(latestOf(inst).opaScores?.[j])),
-        backgroundColor: SERIES_COLORS[j - 1], borderColor: SERIES_COLORS[j - 1],
-        borderWidth: 1, borderRadius: 5, maxBarThickness: 30, skipNull: true
-    })).filter(dataset => dataset.data.some(value => value !== null));
-    createChart(`【${sName}】EPA 各儀器最近一次信賴等級`, 'bar', labels, latest, { y: opaAxis }, { valueFormat: 'opa' });
+    const departments = groupBy(records, reportDepartment);
+    const deptSuffix = dept => (Object.keys(departments).length > 1 ? ` - ${dept}` : '');
+    Object.keys(departments)
+        .sort((a, b) => firstDate(departments[a]).localeCompare(firstDate(departments[b])))
+        .forEach(dept => {
+            const groups = groupBy(departments[dept], record => record.instrumentType || '未指定儀器');
+            const instNames = Object.keys(groups).sort((a, b) => firstDate(groups[a]).localeCompare(firstDate(groups[b])));
+            if (instNames.length === 1 && groups[instNames[0]].length > 1) return;
+            const latestOf = inst => [...groups[inst]].sort(byDate).pop();
+            const labels = instNames.map(inst => [inst, `第 ${groups[inst].length} 次 ${shortDate(latestOf(inst).date)}`]);
+            // Short rotations (some UGY/PGY stations) assess only OPA 1, so a blank OPA is not an unscored one:
+            // it gets no bar and no gap (skipNull), and an OPA blank for every instrument is left out.
+            const latest = [1, 2, 3].map(j => ({
+                label: `OPA ${j}`,
+                data: instNames.map(inst => opaValue(latestOf(inst).opaScores?.[j])),
+                backgroundColor: SERIES_COLORS[j - 1], borderColor: SERIES_COLORS[j - 1],
+                borderWidth: 1, borderRadius: 5, maxBarThickness: 30, skipNull: true
+            })).filter(dataset => dataset.data.some(value => value !== null));
+            createChart(`【${sName}】EPA 各儀器最近一次信賴等級${deptSuffix(dept)}`, 'bar', labels, latest, { y: opaAxis }, { valueFormat: 'opa' });
+        });
+}
+
+// Department a record belongs to in the report. The data calls radiation oncology 放射治療科 (the hospital
+// name is 放射腫瘤科), and the cardiac cath lab rotation (2.1.5) is part of 影像醫學科's curriculum.
+function reportDepartment(record) {
+    const name = String(record?.trainingType || '').trim();
+    if (!name || name === '未分類') return '未分類科別';
+    if (name === '放射治療科') return '放射腫瘤科';
+    if (name === '心導管室') return '影像醫學科';
+    return name;
 }
 
 function renderAttemptBarChart(title, groups, { min = 60 } = {}) {
@@ -684,8 +721,10 @@ function renderAttemptBarChart(title, groups, { min = 60 } = {}) {
     createChart(title, 'bar', names, datasets, { y: { min, max: 100 } });
 }
 
+// Part chart: body parts (and 學中, the part-level work of instruments without part forms) only.
+// 學前／學後 forms go to the 學前／學後對比 chart (renderStageCharts), so they are left out here.
 function renderDopsCharts(sName, sData) {
-    const records = sData.filter(record => record.type === 'DOPS');
+    const records = sData.filter(record => record.type === 'DOPS' && getSmartGroupName(record) !== DOPS_STAGE_GROUP);
     Object.entries(groupBy(records, record => record.instrumentType || '未分類儀器')).forEach(([inst, list]) => {
         renderAttemptBarChart(`【${sName}】DOPS 部位細項成績 - ${inst}`, groupBy(list, getSmartGroupName));
     });
@@ -1168,8 +1207,9 @@ function recordScoreHtml(d) {
         return `<div class="record-opa">${[1, 2, 3].map(i => `<span class="${getGradeStyle(d.opaScores?.[i])}"><small>OPA${i}</small>${escapeAssessmentText(d.opaScores?.[i] || '-')}</span>`).join('')}</div>`;
     }
     const score = displayScore(d.scoreRaw);
-    if (!expectsScore(d)) return '';
-    if (isPendingValue(score)) return `<div class="record-score is-pending">${pendingBadge()}</div>`;
+    if (!SCORED_TYPES.has(d.type)) return '';
+    // Forms without a score (case logs, care records…) show a score when they have one, and no 未評 when not.
+    if (isPendingValue(score)) return expectsScore(d) ? `<div class="record-score is-pending">${pendingBadge()}</div>` : '';
     if (!/^-?\d+(\.\d+)?$/.test(score)) return `<div class="record-score is-text">${escapeAssessmentText(score)}</div>`;
     return `<div class="record-score"><strong>${escapeAssessmentText(score)}</strong><span>分</span></div>`;
     return '';
@@ -1610,8 +1650,8 @@ function createRecordSummary(item) {
     const fields = [
         ['學員', item.studentName], ['評量日期', item.date],
         ['教師／主持人', item.teacherName], ['訓練別', item.trainingType],
-        ['分數／結果', expectsScore(item) && isPendingValue(displayScore(item.scoreRaw))
-            ? { html: pendingBadge() } : displayScore(item.scoreRaw)], ['各站成績', item.stationDetails],
+        ['分數／結果', isPendingValue(displayScore(item.scoreRaw))
+            ? (expectsScore(item) ? { html: pendingBadge() } : '') : displayScore(item.scoreRaw)], ['各站成績', item.stationDetails],
         ['表現良好項目', item.feedbackGood], ['建議加強項目', item.feedbackNeeds],
         ['學員回饋／紀錄內容', item.studentFeedback],
         ...(item.formFields || []).map(field => [field.label, field.content])

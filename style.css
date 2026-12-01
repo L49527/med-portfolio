@@ -762,3 +762,9 @@ body.presenting .print-header-inner .print-sub { font-size: 13px; color: #64748b
 .pending-filter-count { min-width: 22px; padding: 0 6px; border-radius: 999px; background: #fee2e2; color: #b91c1c; font-size: 12px; text-align: center; }
 .pending-filter-btn.is-active .pending-filter-count { background: #fff; color: #b91c1c; }
 @media print { .pending-filter-btn { display: none !important; } }
+
+/* 評鑑報告：科別分段標題 */
+.report-dept-heading { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 12px; padding: 8px 4px 0; border-bottom: 3px solid #0f766e; }
+.report-dept-heading h2 { font-size: 24px; font-weight: 800; color: #0f766e; }
+.report-dept-heading p { font-size: 14px; font-weight: 600; color: #64748b; }
+@media print { .report-dept-heading { break-before: page; break-after: avoid; } }

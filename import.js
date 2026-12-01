@@ -8,6 +8,11 @@ const OPA_VALUE_MAP = { 'N/A': 0, '1': 1, '2A': 2, '2B': 3, '3A': 4, '3B': 5, '3
 const OPA_LABEL_MAP = { 0: 'N/A', 1: '1', 2: '2a', 3: '2b', 4: '3a', 5: '3b', 6: '3c', 7: '4', 8: '5' };
 
 /* Shared helpers */
+// DOPS 學前／學後 bracket a rotation. 學中 is the part-level work: instruments with part forms (胸腹部…) have
+// no 學中 form, and instruments without them use DOPS-學中訓練 instead, so 學中 sits beside the parts.
+const DOPS_STAGE_GROUP = '學前／學後';
+const DOPS_MIDDLE_GROUP = '學中';
+
 function getSmartGroupName(item) {
     const title = item.title;
 
@@ -16,6 +21,11 @@ function getSmartGroupName(item) {
     if (dopsMatch && dopsMatch[1]) {
         let part = dopsMatch[1].replace(/學前|測驗|學中|學後|評量|訓練/g, '').trim();
         if (part) return part;
+        // DOPS-學前訓練／學後訓練 are training stages, not body parts: they get a stage name instead of the
+        // instrument's (e.g. 一般診斷攝影-第一季) next to 胸腹部 or 脊椎部.
+        // Only for DOPS records: recordFromRow also calls this with a bare title to guess an instrument.
+        if (item.type === 'DOPS' && dopsMatch[1].includes('學中')) return DOPS_MIDDLE_GROUP;
+        if (item.type === 'DOPS' && /學前|學後/.test(dopsMatch[1])) return DOPS_STAGE_GROUP;
     }
 
     // 移除學前/學中/學後，只保留真實部位相關的詞彙
@@ -24,7 +34,9 @@ function getSmartGroupName(item) {
     for (let key of keywords) { if (title.includes(key)) return key; }
 
     // 若無具體部位關鍵字，優先使用已識別的儀器類別
-    if (item.instrumentType && !["未分類", "放射治療", "無", ""].includes(item.instrumentType)) {
+    // 「放射治療」只在 EPA 是匯出工具的預設值（不可信）；放射腫瘤科的 DOPS／Mini-CEX／CbD 要照常使用。
+    const placeholders = ["未分類", "無", "", ...(item.type === 'EPA' ? ["放射治療"] : [])];
+    if (item.instrumentType && !placeholders.includes(item.instrumentType)) {
         return item.instrumentType;
     }
 

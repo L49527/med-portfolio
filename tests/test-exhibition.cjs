@@ -10,7 +10,8 @@ const makeNode = () => ({
     children: [], dataset: {},
     classList: { add() {}, remove() {}, contains() { return false; } },
     addEventListener() {},
-    appendChild(node) { this.children.push(node); },
+    appendChild(node) { node.parentNode = this; this.children.push(node); },
+    remove() { const list = this.parentNode?.children; if (list) list.splice(list.indexOf(this), 1); },
     querySelectorAll() { return this.children; },
     getContext() { return {}; }
 });
@@ -267,6 +268,49 @@ assert.ok(chartTitled('EPA 信賴等級歷次趨勢 - CT'));
 assert.ok(!hasChart('EPA 各儀器最近一次信賴等級'));
 assert.equal(run(`analyzeCSV('執行日期,學員姓名,類型,表單標題,儀器別\\n"2026-07-31","測試學員","EPA","EPA2-一般診斷攝影檢查-放射診斷","一般攝影"')[0].instrumentType`), 'X-ray');
 console.log('PASS: single EPA attempts go to the summary chart; 一般攝影 becomes X-ray');
+
+// The EPA summary is split by department, in rotation order; 放射治療科 is shown as 放射腫瘤科.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+context.deptEpa = [
+    { ...base, id: 'd1', type: 'EPA', title: 'EPA2-一般診斷', trainingType: '影像醫學科', instrumentType: 'X-ray', date: '2026-07-31', opaScores: { 1: '2B', 2: '2A', 3: '2B' } },
+    { ...base, id: 'd2', type: 'EPA', title: 'EPA5-血管攝影', trainingType: '影像醫學科', instrumentType: 'Angio', date: '2026-08-28', opaScores: { 1: '2B', 2: '2B', 3: '2B' } },
+    { ...base, id: 'd3', type: 'EPA', title: 'EPA5-放射治療計畫', trainingType: '放射治療科', instrumentType: '放射治療計畫', date: '2026-09-09', opaScores: { 1: '1' } },
+    { ...base, id: 'd4', type: 'EPA', title: 'EPA1-正子', trainingType: '核子醫學科', instrumentType: 'PET/CT', date: '2026-11-02', opaScores: { 1: '2A', 2: '2A', 3: '2A' } }
+];
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: deptEpa })');
+const headings = nodes.chartGrid.children.filter(card => card.className === 'report-dept-heading').map(card => card.innerHTML.match(/<h2>([^<]+)/)[1]);
+assert.equal(headings.join(','), '影像醫學科,放射腫瘤科,核子醫學科');
+assert.equal(chartTitled('【測試學員・影像醫學科】EPA 各儀器最近一次信賴等級').config.data.labels.map(label => label[0]).join(','), 'X-ray,Angio');
+assert.ok(hasChart('【測試學員・放射腫瘤科】EPA 各儀器最近一次信賴等級'));
+// 心導管室 belongs to 影像醫學科; a department without charts gets no empty heading.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+context.deptMixed = [
+    { ...base, id: 'm1', type: 'DOPS', title: 'DOPS-學後訓練', trainingType: '影像醫學科', instrumentType: 'X-ray', date: '2026-07-01', scoreRaw: '80' },
+    { ...base, id: 'm2', type: 'DOPS', title: 'DOPS-學後訓練', trainingType: '心導管室', instrumentType: '心導管', date: '2026-10-09', scoreRaw: '82' },
+    { ...base, id: 'm3', type: '輔導紀錄', title: '導師輔導', trainingType: '核子醫學科', date: '2026-10-12' }
+];
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: deptMixed })');
+const mixedHeadings = nodes.chartGrid.children.filter(card => card.className === 'report-dept-heading').map(card => card.innerHTML.match(/<h2>([^<]+)/)[1]);
+assert.equal(mixedHeadings.join(','), '影像醫學科', 'no empty 核子醫學科 heading; 心導管室 is not its own section');
+assert.ok(!hasChart('心導管室'));
+console.log('PASS: report charts split per department');
+
+// DOPS part chart holds parts and 學中 only; 學前／學後 go to the 學前／學後 comparison chart.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+context.dopsStages = [
+    { ...base, id: 'q1', type: 'DOPS', title: 'DOPS-學前訓練-影像醫學科', instrumentType: 'CT', date: '2025-10-01', scoreRaw: '77' },
+    { ...base, id: 'q2', type: 'DOPS', title: 'DOPS-胸腹部-影像醫學科', instrumentType: 'CT', date: '2025-10-10', scoreRaw: '81' },
+    { ...base, id: 'q3', type: 'DOPS', title: 'DOPS-胸腹部-影像醫學科', instrumentType: 'CT', date: '2025-11-10', scoreRaw: '85' },
+    { ...base, id: 'q4', type: 'DOPS', title: 'DOPS-學後訓練-影像醫學科', instrumentType: 'CT', date: '2025-12-30', scoreRaw: '88' },
+    { ...base, id: 'q5', type: 'DOPS', title: 'DOPS-學中訓練-影像醫學科', instrumentType: 'Mammo', date: '2026-07-31', scoreRaw: '86' },
+    { ...base, id: 'q6', type: 'DOPS', title: 'DOPS-學中訓練-影像醫學科', instrumentType: 'Mammo', date: '2026-08-04', scoreRaw: '86' }
+];
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: dopsStages })');
+const ctParts = chartTitled('DOPS 部位細項成績 - CT').config;
+assert.equal(JSON.stringify(ctParts.data.labels.flat()), JSON.stringify(['胸腹部']));
+assert.ok(chartTitled('DOPS 部位細項成績 - Mammo'));
+assert.ok(chartTitled('DOPS 學前／學後對比'));
+console.log('PASS: DOPS part charts leave out 學前／學後');
 
 // 基礎課程 with many long course names: horizontal bars, no empty slots, wrapped labels.
 configs.length = 0; nodes.chartGrid.children.length = 0;
