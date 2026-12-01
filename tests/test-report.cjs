@@ -25,7 +25,7 @@ assert.equal(nodes.chartGrid.children.length, 3);
 assert.match(nodes.chartGrid.children[0].innerHTML, /85/);
 assert.match(nodes.chartGrid.children[1].innerHTML, /&lt;img/);
 assert.doesNotMatch(nodes.chartGrid.children[1].innerHTML, /<img/);
-assert.match(nodes.chartGrid.children[2].innerHTML, /未提供/);
+assert.match(nodes.chartGrid.children[2].innerHTML, /pending-badge[^]*未評/);
 assert.equal(vm.runInContext("getReportMetadata([{date:'1900-01-01',studentName:'甲'}]).period",context), '未提供');
 console.log('PASS: report dates, selected-person scope, record summaries, missing result, escaped text');
 
@@ -57,3 +57,29 @@ assert.deepEqual(Array.from(vm.runInContext('trainingTitles', context)), [
     '醫事放射成果展示報告'
 ]);
 console.log('PASS: report titles for UGY, PGY, mixed, and unclassified records');
+
+// Unscored stations, bone density vs mammography, radiotherapy EPA labels.
+{
+    const H = '執行日期,學員姓名,類型,表單標題,總分,儀器別,各站成績,建議加強項目';
+    const csv = [H,
+        '"2026-01-05","測試學員","實習總評量表","2.5醫學影像技術學_學生臨床實習學期測驗及實務操作評核成績紀錄表","18.3","X-ray","討論(1):84.3; 討論(2):80; 討論(3):0; 筆試:0",""',
+        '"2026-02-01","測試學員","Mini-CEX","mini-CEX-學前測驗","80","Mammo","","骨密不一定是痛那裡做那裡"',
+        '"2026-02-02","測試學員","DOPS","DOPS-學後訓練","82","Mammo","",""',
+        '"2026-02-03","測試學員","EPA","EPA3-遠隔放射治療-評量表單(放射治療)","","Mammo","",""',
+        '"2026-02-04","另一學員","DOPS","DOPS-學後訓練","82","Mammo","","乳房攝影擺位"',
+        '"2026-02-05","另一學員","DOPS","DOPS-學中訓練","82","Mammo","",""'
+    ].join('\n');
+    const rows = vm.runInContext(`analyzeCSV(${JSON.stringify(csv)})`, context);
+    assert.equal(rows[0].scoreRaw, '82.2');
+    assert.equal(rows[1].instrumentType, 'BMD');
+    assert.equal(rows[2].instrumentType, 'BMD');
+    assert.equal(rows[3].instrumentType, '放射治療');
+    assert.equal(rows[4].instrumentType, 'Mammo');
+    assert.equal(rows[5].instrumentType, 'Mammo');
+    assert.equal(vm.runInContext("scoreOrNull('0')", context), null);
+    assert.equal(vm.runInContext("isPendingValue('未評') && isPendingValue('0') && !isPendingValue('80')", context), true);
+    const card = vm.runInContext(`stationRows({stationDetails:'1.法規:未評; 2.輻射:85'})`, context);
+    assert.match(card, /1\/2 站未評/);
+    assert.match(card, /class="is-pending"[^]*pending-badge/);
+    console.log('PASS: unscored stations excluded, pending badges, BMD split, radiotherapy EPA');
+}

@@ -220,7 +220,18 @@ function scoreOrNull(raw) {
     const text = String(raw ?? '').trim().replace(/\s*分$/, '');
     if (!text) return null;
     const value = Number(text);
-    return Number.isFinite(value) ? value : null;
+    // 0 means the form has not been scored yet, so it is left out of averages and charts.
+    return Number.isFinite(value) && value !== 0 ? value : null;
+}
+
+// A station or total that has not been scored: 未評, blank, -- or 0.
+function isPendingValue(raw) {
+    const text = String(raw ?? '').replace(/<[^>]*>/g, ' ').trim().replace(/\s*分$/, '');
+    return !text || text === '--' || text === '未評' || Number(text) === 0;
+}
+
+function pendingBadge(text = '未評') {
+    return `<span class="pending-badge"><i class="fas fa-circle-exclamation" aria-hidden="true"></i>${escapeAssessmentText(text)}</span>`;
 }
 
 function opaValue(raw) {
@@ -820,9 +831,13 @@ function overviewCell(point, format) {
 function seriesRow(type, item, records, getValue, format) {
     const ends = seriesEnds(records, getValue);
     const repeated = Boolean(ends && ends.count > 1);
+    const pending = records.filter(record => {
+        const value = getValue(record);
+        return value === null || !Number.isFinite(value);
+    }).length;
     return {
-        type, item, count: records.length,
-        first: overviewCell(ends?.first, format),
+        type, item, count: records.length, pending,
+        first: ends ? overviewCell(ends.first, format) : null,
         last: repeated ? overviewCell(ends.last, format) : '—',
         change: repeated ? formatChange(ends.last.value - ends.first.value) : '—'
     };
@@ -869,7 +884,9 @@ function createOverviewPage(studentName, records) {
         <p class="report-page-lead">共 ${records.length} 筆紀錄 · 期間 ${esc(period)} · 「第 N 次」依評量日期由舊到新排列</p>
         <div class="report-table-wrap"><table class="report-table">
             <thead><tr><th>評量類型</th><th>項目</th><th>次數</th><th>第 1 次</th><th>最近一次</th><th>變化</th></tr></thead>
-            <tbody>${rows.map(row => `<tr>${[row.type, row.item, row.count, row.first, row.last, row.change]
+            <tbody>${rows.map(row => `<tr><td>${esc(row.type)}</td><td>${esc(row.item)}</td>
+                <td>${esc(row.count)}${row.pending ? ` ${pendingBadge(`${row.pending} 筆未評`)}` : ''}</td>
+                <td>${row.first === null ? pendingBadge() : esc(row.first)}</td>${[row.last, row.change]
                 .map(value => `<td>${esc(value)}</td>`).join('')}</tr>`).join('')}</tbody>
         </table></div></div>`);
 }
@@ -894,7 +911,8 @@ function createFeedbackTrackingPage(studentName, records) {
     const esc = escapeAssessmentText;
     const head = (index, record) => {
         const score = scoreOrNull(record.scoreRaw);
-        return `<div class="report-cell-head">第 ${index} 次（${esc(shortDate(record.date))}）${score === null ? '' : ` · ${esc(formatScore(score))}`}</div>`;
+        return `<div class="report-cell-head">第 ${index} 次（${esc(shortDate(record.date))}）${score !== null ? ` · ${esc(formatScore(score))}`
+            : SCORED_TYPES.has(record.type) ? ` ${pendingBadge()}` : ''}</div>`;
     };
     const labelled = (label, tone, text) => `<div class="report-feedback-line"><span class="report-label ${tone}">${label}</span>${esc(text)}</div>`;
     createReportPage('report-feedback', `<div class="record-summary-inner">
@@ -1120,8 +1138,12 @@ function stationRows(record) {
     const stations = String(record.stationDetails || '').split(';')
         .map(part => part.split(':')).filter(([label, value]) => label?.trim() && value?.trim());
     if (!stations.length) return '';
-    return `<section class="record-section tone-other"><h4>各站成績</h4><dl class="record-stations">${stations.map(([label, value]) =>
-        `<div><dt>${escapeAssessmentText(label.trim())}</dt><dd>${escapeAssessmentText(value.trim())}</dd></div>`).join('')}</dl></section>`;
+    const pending = stations.filter(([, value]) => isPendingValue(value)).length;
+    const summary = pending ? ` ${pendingBadge(`${pending}/${stations.length} 站未評`)}` : '';
+    return `<section class="record-section tone-other"><h4>各站成績${summary}</h4><dl class="record-stations">${stations.map(([label, value]) =>
+        isPendingValue(value)
+            ? `<div class="is-pending"><dt>${escapeAssessmentText(label.trim())}</dt><dd>${pendingBadge()}</dd></div>`
+            : `<div><dt>${escapeAssessmentText(label.trim())}</dt><dd>${escapeAssessmentText(value.trim())}</dd></div>`).join('')}</dl></section>`;
 }
 
 function recordScoreHtml(d) {
@@ -1129,7 +1151,8 @@ function recordScoreHtml(d) {
         return `<div class="record-opa">${[1, 2, 3].map(i => `<span class="${getGradeStyle(d.opaScores?.[i])}"><small>OPA${i}</small>${escapeAssessmentText(d.opaScores?.[i] || '-')}</span>`).join('')}</div>`;
     }
     const score = displayScore(d.scoreRaw);
-    if (!SCORED_TYPES.has(d.type) || !score || score === '--') return '';
+    if (!SCORED_TYPES.has(d.type)) return '';
+    if (isPendingValue(score)) return `<div class="record-score is-pending">${pendingBadge()}</div>`;
     if (!/^-?\d+(\.\d+)?$/.test(score)) return `<div class="record-score is-text">${escapeAssessmentText(score)}</div>`;
     return `<div class="record-score"><strong>${escapeAssessmentText(score)}</strong><span>分</span></div>`;
     return '';
@@ -1226,7 +1249,7 @@ function compareGroupHtml(type, item, list, anchor) {
     if (type === 'Milestone') {
         rows.push(compareRow('核心能力平均', 'score', list.map(d => {
             const avg = milestoneOverall(d);
-            return `<td class="cmp-score">${avg === null ? '<span class="cmp-empty">—</span>' : escapeAssessmentText(formatLevel(avg))}</td>`;
+            return `<td class="cmp-score">${avg === null ? pendingBadge() : escapeAssessmentText(formatLevel(avg))}</td>`;
         })));
         TARGET_MILESTONES.forEach(target => rows.push(compareRow(target, 'level', list.map(d => {
             const level = d.milestoneLevels?.[target];
@@ -1246,7 +1269,7 @@ function compareGroupHtml(type, item, list, anchor) {
             const prevValue = previous ? scoreOrNull(previous.scoreRaw) : null;
             const delta = value !== null && prevValue !== null && value !== prevValue
                 ? `<span class="cmp-delta ${value > prevValue ? 'up' : 'down'}">${escapeAssessmentText(formatChange(value - prevValue))}</span>` : '';
-            return `<td class="cmp-score">${score && score !== '--' ? `${escapeAssessmentText(score)}${delta}` : '<span class="cmp-empty">—</span>'}</td>`;
+            return `<td class="cmp-score">${isPendingValue(score) ? pendingBadge() : `${escapeAssessmentText(score)}${delta}`}</td>`;
         })));
         const contextOf = d => (d.formFields || []).filter(field => CONTEXT_FIELD.test(field.label)).map(field => field.content).join('\n');
         if (has(contextOf)) rows.push(compareRow('評量內容', 'context', list.map(d => `<td>${compareText(contextOf(d))}</td>`)));
@@ -1470,6 +1493,8 @@ async function handleFiles(files, { silent = false } = {}) {
         if (fileInput) fileInput.value = '';
     }
 
+    // Separate HTML files of one rotation are only recognisable as bone density together.
+    fixBoneDensityRecords(historyData);
     updateFilterOptions();
     switchView('card');
     if (!silent) showImportStatus(summary);
@@ -1521,14 +1546,15 @@ function createRecordSummary(item) {
     const fields = [
         ['學員', item.studentName], ['評量日期', item.date],
         ['教師／主持人', item.teacherName], ['訓練別', item.trainingType],
-        ['分數／結果', displayScore(item.scoreRaw) || (SCORED_TYPES.has(item.type) ? '未提供' : '')], ['各站成績', item.stationDetails],
+        ['分數／結果', SCORED_TYPES.has(item.type) && isPendingValue(displayScore(item.scoreRaw))
+            ? { html: pendingBadge() } : displayScore(item.scoreRaw)], ['各站成績', item.stationDetails],
         ['表現良好項目', item.feedbackGood], ['建議加強項目', item.feedbackNeeds],
         ['學員回饋／紀錄內容', item.studentFeedback],
         ...(item.formFields || []).map(field => [field.label, field.content])
     ];
     card.innerHTML = `<div class="record-summary-inner"><h3 class="adaptive-title">${escapeAssessmentText(item.type)}｜${escapeAssessmentText(item.title)}</h3>
         <dl>${fields.filter(([, value]) => value !== undefined && value !== null && value !== '').map(([label, value]) =>
-            `<div class="record-field"><dt>${escapeAssessmentText(label)}</dt><dd>${escapeAssessmentText(value)}</dd></div>`).join('')}</dl></div>`;
+            `<div class="record-field"><dt>${escapeAssessmentText(label)}</dt><dd>${value?.html ?? escapeAssessmentText(value)}</dd></div>`).join('')}</dl></div>`;
     document.getElementById('chartGrid').appendChild(card);
 }
 

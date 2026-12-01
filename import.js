@@ -48,6 +48,54 @@ function normalizeTrainingProgram(value) {
     return label.match(/^(?:醫事放射師?\s*)?(UGY|PGY)$/)?.[1] || '';
 }
 
+// Bone density is often taught in the same rotation as mammography, and the e-Portfolio phase name
+// can mention both ("乳房攝影/骨質密度"). Bone density wins when its own words appear.
+const BONE_DENSITY_PATTERN = /骨密|骨質密度|DEXA|DXA|\bBMD\b/i;
+const MAMMOGRAPHY_PATTERN = /乳房|乳攝|MAMMO/i;
+
+// Average of the stations that have a score; 0 and 未評 are stations not yet scored.
+function averageScoredStations(stationText) {
+    const values = String(stationText || '').split(';')
+        .map(part => Number(String(part.split(':')[1] ?? '').trim()))
+        .filter(value => Number.isFinite(value) && value > 0);
+    if (!values.length) return '';
+    return (values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1);
+}
+
+function recordSearchText(record) {
+    return [record.title, record.skillName, record.feedbackGood, record.feedbackNeeds, record.studentFeedback,
+        ...(record.formFields || []).map(field => `${field.label} ${field.content}`)].join(' ');
+}
+
+// Records labelled Mammo that are really bone density: one record by its own words, and the rest of the
+// same student's Mammo records when that student's Mammo records show bone density and never mammography.
+function fixBoneDensityRecords(records) {
+    const mammo = (records || []).filter(record => record && record.instrumentType === 'Mammo');
+    const byStudent = new Map();
+    mammo.forEach(record => {
+        const text = recordSearchText(record);
+        const evidence = { record, bone: BONE_DENSITY_PATTERN.test(text), breast: MAMMOGRAPHY_PATTERN.test(text) };
+        if (!byStudent.has(record.studentName)) byStudent.set(record.studentName, []);
+        byStudent.get(record.studentName).push(evidence);
+    });
+    byStudent.forEach(list => {
+        const onlyBone = list.some(e => e.bone && !e.breast) && !list.some(e => e.breast);
+        list.forEach(e => {
+            if ((e.bone && !e.breast) || (onlyBone && !e.breast)) e.record.instrumentType = 'BMD';
+        });
+    });
+    return records;
+}
+
+// Radiotherapy EPA forms reuse the numbers EPA1-5, which mean other things in diagnostic imaging.
+function radiotherapyEpaInstrument(title) {
+    if (title.includes('模擬定位') || title.includes('模擬攝影')) return '模擬攝影';
+    if (title.includes('輔具') || title.includes('模具')) return '模具製作';
+    if (title.includes('放射治療計畫') || title.includes('治療計畫')) return '放射治療計畫';
+    if (title.includes('品質保證') || title.includes('品保')) return '放射治療品保';
+    return '放射治療';
+}
+
 // Other form text boxes travel through CSV as "【標題】內容 ｜ 【標題】內容".
 const OTHER_FIELDS_HEADER = '其他文字欄位';
 const FORM_FIELD_SEPARATOR = ' ｜ ';
@@ -95,7 +143,9 @@ function recordFromRow(headers, r) {
     // --- 特別修復 ---
     // E-Portfolio 的導出工具預設會把 EPA 的儀器別全部填上「放射治療」！必須在這裡將其洗掉
     // 擴大修復範圍：如果儀器別是放射治療、無、或未分類，都進來重新判斷
-    if (type === 'EPA' && (instRaw.includes('放射治療') || !instRaw || instRaw === "無" || instRaw === "未分類")) {
+    if (type === 'EPA' && /放射治療|放射腫瘤/.test(title)) {
+        instRaw = radiotherapyEpaInstrument(title);
+    } else if (type === 'EPA' && (instRaw.includes('放射治療') || !instRaw || instRaw === "無" || instRaw === "未分類")) {
         const t = title;
         if (t.includes('電腦斷層') || t.includes('EPA1')) instRaw = 'CT';
         else if (t.includes('一般診斷') || t.includes('EPA2')) instRaw = '一般攝影';
@@ -135,6 +185,12 @@ function recordFromRow(headers, r) {
         milestoneLevels: {},
         formFields: parseFormFields(getValue(OTHER_FIELDS_HEADER))
     };
+
+    // 學期測驗：總分是各站平均，只算已評分的站（舊版匯出把未評的 0 也平均進去）
+    if ((title.includes('學期測驗') || title.includes('成績紀錄表')) && item.stationDetails) {
+        const average = averageScoredStations(item.stationDetails);
+        if (average) item.scoreRaw = average;
+    }
 
     // Try to parse OPA scores from dynamic columns (OPA1, OPA2, OPA3)
     [1, 2, 3].forEach(n => {
@@ -224,7 +280,7 @@ function analyzeCSV(content) {
             });
         }
 
-        return res;
+        return fixBoneDensityRecords(res);
     } catch (e) { console.error("CSV parse error:", e); return null; }
 }
 
@@ -357,6 +413,7 @@ function analyzeHTML(raw) {
             else if (iPhaseOrig.includes('模具製作')) finalInstrument = '模具製作';
             else if (iPhaseOrig.includes('放射治療') || iPhaseOrig.includes('放射線治療') || iPhaseOrig.includes('放射腫瘤')) finalInstrument = '放射治療';
             else if (iPhaseOrig.includes('核子醫學') || iPhaseOrig.includes('核醫')) finalInstrument = '核子醫學';
+            else if (BONE_DENSITY_PATTERN.test(iPhaseOrig)) finalInstrument = 'BMD';
             else if (iPhaseOrig.includes('乳房') || iPhaseOrig.includes('MAMMO')) finalInstrument = 'Mammo';
         }
 
@@ -374,8 +431,8 @@ function analyzeHTML(raw) {
             else if (iTitle.includes('ANGIO') || iTitleOrig.includes('血管') || iTitle.includes('DSA')) finalInstrument = 'Angio';
             else if (iTitleOrig.includes('放射治療') || iTitleOrig.includes('放射線治療') || iTitleOrig.includes('放射腫瘤')) finalInstrument = '放射治療';
             else if (iTitle.includes('NUC') || iTitleOrig.includes('核子醫學') || iTitleOrig.includes('核醫')) finalInstrument = '核子醫學';
+            else if (BONE_DENSITY_PATTERN.test(iTitleOrig)) finalInstrument = 'BMD';
             else if (iTitleOrig.includes('乳房') || iTitleOrig.includes('乳攝')) finalInstrument = 'Mammo';
-            else if (iTitle.includes('DEXA') || iTitleOrig.includes('骨密')) finalInstrument = 'BMD';
             else if (iTitleOrig.includes('透視') || iTitle.includes('GI') || iTitle.includes('UGI')) finalInstrument = 'Fluoro';
             else if (iTitleOrig.includes('超音波') || iTitle.includes('ECHO')) finalInstrument = 'Echo';
             else if (iTitle.includes('DENTAL') || iTitleOrig.includes('牙')) finalInstrument = 'Dental';
@@ -523,6 +580,7 @@ function analyzeHTML(raw) {
                 else if (d.includes('磁振') || /\bMRI\b/.test(d.toUpperCase())) item.instrument = 'MRI';
                 else if (d.includes('血管攝影') || d.includes('Angio')) item.instrument = 'Angio';
                 else if (d.includes('超音波')) item.instrument = 'Echo';
+                else if (BONE_DENSITY_PATTERN.test(d)) item.instrument = 'BMD';
                 else if (d.includes('乳房') || d.includes('乳攝')) item.instrument = 'Mammo';
                 else if (d.includes('透視') || d.includes('Fluoro')) item.instrument = 'Fluoro';
                 else if (d.includes('一般診斷攝影-第一季')) item.instrument = '一般診斷攝影-第一季';
@@ -747,7 +805,8 @@ function analyzeHTML(raw) {
                 allScores.push(parseFloat(m[1]));
             });
 
-            // 計算平均分數作為主要分數
+            // 計算平均分數作為主要分數（0 是尚未評分的站，不列入）
+            allScores = allScores.filter(score => score > 0);
             if (allScores.length > 0) {
                 let avg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
                 item.scoreRaw = avg.toFixed(1);
@@ -956,6 +1015,7 @@ function parseCSV(text) {
         else if (combinedText.includes('學後總評估')) instrument = '學後總評估';
         else if (combinedText.includes('磁振')) instrument = 'MRI';
         else if (combinedText.includes('一般診斷')) instrument = 'X-ray';
+        else if (BONE_DENSITY_PATTERN.test(combinedText)) instrument = 'BMD';
         else if (combinedText.includes('乳房')) instrument = 'Mammo';
         else if (combinedText.includes('電腦斷層')) instrument = 'CT';
         else if (combinedText.includes('血管')) instrument = 'Angio';
