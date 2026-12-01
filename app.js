@@ -4,6 +4,7 @@ let currentFilter = 'all';
 let currentTrainingFilter = 'all';
 let currentInstrumentFilter = 'all';
 let currentStudentFilter = 'all';
+let pendingOnly = false; // 只看未評
 // Report parts the user chose to show and print; the cover page is always included.
 const REPORT_SECTIONS = ['overview', 'charts', 'feedback', 'counseling', 'records'];
 let reportSections = new Set(REPORT_SECTIONS);
@@ -434,6 +435,7 @@ function switchView(mode) {
     const sortButton = document.getElementById('sortButton');
     if (sortButton) sortButton.hidden = mode === 'chart';
     if (mode !== 'chart') togglePresentationMode(false);
+    updatePendingButton(mode);
     const btns = { card: 'cardModeBtn', compare: 'compareModeBtn', chart: 'chartModeBtn' };
     Object.values(btns).forEach(id => { if (document.getElementById(id)) document.getElementById(id).classList.remove('mode-active'); });
 
@@ -458,6 +460,7 @@ function resetData() {
     chartSelectionInitialized = false;
     currentFilter = 'all';
     currentTrainingFilter = currentInstrumentFilter = currentStudentFilter = 'all';
+    pendingOnly = false;
     clearImportStatus();
     updateFilterOptions();
     document.getElementById('typeFilter').value = 'all';
@@ -918,7 +921,7 @@ function createFeedbackTrackingPage(studentName, records) {
     const head = (index, record) => {
         const score = scoreOrNull(record.scoreRaw);
         return `<div class="report-cell-head">第 ${index} 次（${esc(shortDate(record.date))}）${score !== null ? ` · ${esc(formatScore(score))}`
-            : SCORED_TYPES.has(record.type) ? ` ${pendingBadge()}` : ''}</div>`;
+            : expectsScore(record) ? ` ${pendingBadge()}` : ''}</div>`;
     };
     const labelled = (label, tone, text) => `<div class="report-feedback-line"><span class="report-label ${tone}">${label}</span>${esc(text)}</div>`;
     createReportPage('report-feedback', `<div class="record-summary-inner">
@@ -1115,7 +1118,9 @@ function renderCards() {
     filtered.sort((a, b) => sortDirection === 'desc' ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date));
     if (filtered.length === 0) {
         container.innerHTML = historyData.length
-            ? '<div class="empty-start"><i class="fas fa-filter"></i><p class="empty-start-title">目前沒有符合篩選條件的紀錄</p><p class="empty-start-hint">請調整上方的評量類型、訓練別、儀器別或學員篩選。</p></div>'
+            ? (pendingOnly
+                ? '<div class="empty-start"><i class="fas fa-circle-check"></i><p class="empty-start-title">目前篩選範圍內沒有未評的紀錄</p><p class="empty-start-hint">再按一次「只看未評」可顯示全部紀錄。</p></div>'
+                : '<div class="empty-start"><i class="fas fa-filter"></i><p class="empty-start-title">目前沒有符合篩選條件的紀錄</p><p class="empty-start-hint">請調整上方的評量類型、訓練別、儀器別或學員篩選。</p></div>')
             : emptyStartMarkup();
         return;
     }
@@ -1125,6 +1130,12 @@ function renderCards() {
 }
 
 const SCORED_TYPES = new Set(['DOPS', 'Mini-CEX', 'CbD', '實習總評量表', '筆試成績', '問卷調查', '單站評量', '基礎課程']);
+// Forms filed as 單站評量 that never carry a score (case counts, care records, reflection reports).
+const SCORELESS_TITLE = /案例數|Case\s*Log|全人照護|心得報告|跨領域/i;
+
+function expectsScore(record) {
+    return SCORED_TYPES.has(record.type) && !SCORELESS_TITLE.test(record.title || '');
+}
 const TYPE_BADGE = {
     EPA: 'bg-blue-600', Milestone: 'bg-teal-600', DOPS: 'bg-purple-600', CbD: 'bg-emerald-600',
     'Mini-CEX': 'bg-orange-500', 筆試成績: 'bg-indigo-600', 問卷調查: 'bg-pink-500'
@@ -1157,7 +1168,7 @@ function recordScoreHtml(d) {
         return `<div class="record-opa">${[1, 2, 3].map(i => `<span class="${getGradeStyle(d.opaScores?.[i])}"><small>OPA${i}</small>${escapeAssessmentText(d.opaScores?.[i] || '-')}</span>`).join('')}</div>`;
     }
     const score = displayScore(d.scoreRaw);
-    if (!SCORED_TYPES.has(d.type)) return '';
+    if (!expectsScore(d)) return '';
     if (isPendingValue(score)) return `<div class="record-score is-pending">${pendingBadge()}</div>`;
     if (!/^-?\d+(\.\d+)?$/.test(score)) return `<div class="record-score is-text">${escapeAssessmentText(score)}</div>`;
     return `<div class="record-score"><strong>${escapeAssessmentText(score)}</strong><span>分</span></div>`;
@@ -1537,12 +1548,59 @@ function setSelectOptions(id, defaultOption, values, selected) {
     select.value = selected;
 }
 
-function getFilteredData() {
+// Records left by the type, training, instrument and student filters (before 只看未評).
+function getBaseFilteredData() {
     let data = currentFilter === 'all' ? historyData : historyData.filter(d => d.type === currentFilter);
     if (currentTrainingFilter !== 'all') data = data.filter(d => d.trainingType === currentTrainingFilter);
     if (currentInstrumentFilter !== 'all') data = data.filter(d => d.instrumentType === currentInstrumentFilter);
     if (currentStudentFilter !== 'all') data = data.filter(d => d.studentName === currentStudentFilter);
     return data;
+}
+
+// 只看未評 narrows the record cards and comparison tables; the report always uses every record.
+function getFilteredData() {
+    const data = getBaseFilteredData();
+    return pendingOnly && currentViewMode() !== 'chart' ? data.filter(isPendingRecord) : data;
+}
+
+// What is still unscored on a record: its total, its stations, or (EPA/Milestone) every level.
+// A blank OPA 2/3 is not counted: short rotations assess only OPA 1.
+function pendingReasons(record) {
+    const reasons = [];
+    if (record.type === 'EPA') {
+        if (![1, 2, 3].some(i => String(record.opaScores?.[i] ?? '').trim())) reasons.push('OPA 未評');
+        return reasons;
+    }
+    if (record.type === 'Milestone') {
+        if (!Object.values(record.milestoneLevels || {}).some(level => String(level ?? '').trim())) reasons.push('等級未評');
+        return reasons;
+    }
+    if (expectsScore(record) && isPendingValue(displayScore(record.scoreRaw))) reasons.push('總分未評');
+    const stations = String(record.stationDetails || '').split(';')
+        .map(part => part.split(':')).filter(([label, value]) => label?.trim() && value !== undefined);
+    const pending = stations.filter(([, value]) => isPendingValue(value)).length;
+    if (pending) reasons.push(`${pending}/${stations.length} 站未評`);
+    return reasons;
+}
+
+function isPendingRecord(record) {
+    return pendingReasons(record).length > 0;
+}
+
+function togglePendingFilter() {
+    pendingOnly = !pendingOnly;
+    switchView(currentViewMode());
+}
+
+function updatePendingButton(mode) {
+    const button = typeof document !== 'undefined' ? document.getElementById('pendingFilterButton') : null;
+    if (!button) return;
+    const count = getBaseFilteredData().filter(isPendingRecord).length;
+    button.hidden = !historyData.length || mode === 'chart';
+    button.classList[pendingOnly ? 'add' : 'remove']('is-active');
+    button.setAttribute?.('aria-pressed', String(pendingOnly));
+    const label = document.getElementById('pendingFilterCount');
+    if (label) label.textContent = String(count);
 }
 
 function createRecordSummary(item) {
@@ -1552,7 +1610,7 @@ function createRecordSummary(item) {
     const fields = [
         ['學員', item.studentName], ['評量日期', item.date],
         ['教師／主持人', item.teacherName], ['訓練別', item.trainingType],
-        ['分數／結果', SCORED_TYPES.has(item.type) && isPendingValue(displayScore(item.scoreRaw))
+        ['分數／結果', expectsScore(item) && isPendingValue(displayScore(item.scoreRaw))
             ? { html: pendingBadge() } : displayScore(item.scoreRaw)], ['各站成績', item.stationDetails],
         ['表現良好項目', item.feedbackGood], ['建議加強項目', item.feedbackNeeds],
         ['學員回饋／紀錄內容', item.studentFeedback],
