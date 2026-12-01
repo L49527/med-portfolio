@@ -243,7 +243,6 @@ assert.ok(!hasChart('EPA 信賴等級歷次趨勢 - MRI'), 'a single attempt has
 const epaSummary = chartTitled('EPA 各儀器最近一次信賴等級').config;
 assert.equal(epaSummary.type, 'bar');
 assert.equal(epaSummary.data.labels.map(label => label[0]).join(','), 'CT,MRI');
-assert.equal(epaSummary.data.datasets[0].pendingLabel, '未評');
 console.log('PASS: report palette and EPA trends');
 
 // One instrument, one EPA: no empty trend chart, the summary chart still shows it.
@@ -252,7 +251,15 @@ context.singleEpa = [{ ...base, id: 's1', type: 'EPA', title: 'EPA2-一般診斷
 run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: singleEpa })');
 assert.ok(!hasChart('EPA 信賴等級歷次趨勢'));
 const single = chartTitled('EPA 各儀器最近一次信賴等級').config;
-assert.equal(JSON.stringify(single.data.datasets.map(set => set.data[0])), '[3,2,null]');
+assert.equal(JSON.stringify(single.data.datasets.map(set => set.data[0])), '[3,2]', 'an OPA blank everywhere is left out');
+// Radiotherapy EPA with only OPA 1 next to a full EPA: blanks leave no gap and no 未評.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+context.mixedEpa = [context.singleEpa[0], { ...base, id: 's2', type: 'EPA', title: 'EPA5-放射治療計畫', instrumentType: '放射治療計畫', date: '2025-09-09', opaScores: { 1: '1', 2: '', 3: '' } }];
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: mixedEpa })');
+const mixed = chartTitled('EPA 各儀器最近一次信賴等級');
+assert.equal(mixed.config.data.datasets.length, 2);
+assert.ok(mixed.config.data.datasets.every(set => set.skipNull));
+assert.doesNotMatch(mixed.card?.innerHTML || '', /未評/);
 // One instrument with several attempts: the trend chart is enough, no one-bar summary.
 configs.length = 0; nodes.chartGrid.children.length = 0;
 run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: epaFixture.slice(0, 2) })');

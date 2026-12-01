@@ -636,13 +636,14 @@ function renderEpaCharts(sName, sData) {
         const list = instGroups[inst];
         return [inst, `第 ${list.length} 次 ${shortDate(latestOf(inst).date)}`];
     });
+    // Short rotations (some UGY/PGY stations) assess only OPA 1, so a blank OPA is not an unscored one:
+    // it gets no bar and no gap (skipNull), and an OPA blank for every instrument is left out.
     const latest = [1, 2, 3].map(j => ({
         label: `OPA ${j}`,
         data: instNames.map(inst => opaValue(latestOf(inst).opaScores?.[j])),
-        pendingLabel: '未評',
         backgroundColor: SERIES_COLORS[j - 1], borderColor: SERIES_COLORS[j - 1],
-        borderWidth: 1, borderRadius: 5, maxBarThickness: 30
-    }));
+        borderWidth: 1, borderRadius: 5, maxBarThickness: 30, skipNull: true
+    })).filter(dataset => dataset.data.some(value => value !== null));
     createChart(`【${sName}】EPA 各儀器最近一次信賴等級`, 'bar', labels, latest, { y: opaAxis }, { valueFormat: 'opa' });
 }
 
@@ -988,25 +989,6 @@ const valueLabels = {
         // the right of the point so they do not cover the axis numbers.
         const placed = new Map();
         const endLabels = options.labelPoints === 'ends' && !isBar;
-        // Bars without a value (an OPA not scored) get a red 未評 on the axis where the bar would stand.
-        if (isBar && !horizontal && chart.scales.x && chart.scales.y) {
-            const sets = chart.data.datasets.map((dataset, index) => ({ dataset, index })).filter(({ index }) => chart.isDatasetVisible(index));
-            const slot = chart.scales.x.width / Math.max(1, chart.data.labels.length) * (chart.options.categoryPercentage || 0.8) / Math.max(1, sets.length);
-            const baseY = chart.scales.y.getPixelForValue(chart.scales.y.min);
-            sets.forEach(({ dataset }, position) => {
-                if (!dataset.pendingLabel) return;
-                dataset.data.forEach((value, index) => {
-                    if (Number.isFinite(value)) return;
-                    const x = chart.scales.x.getPixelForValue(index) + (position - (sets.length - 1) / 2) * slot;
-                    ctx.font = `700 ${smallSize}px ${CHART_FONT_FAMILY}`;
-                    ctx.fillStyle = '#b91c1c';
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'bottom';
-                    ctx.fillText(dataset.pendingLabel, x, baseY - 4);
-                });
-            });
-            ctx.fillStyle = '#0f172a';
-        }
         chart.data.datasets.forEach((dataset, datasetIndex) => {
             if (!chart.isDatasetVisible(datasetIndex)) return;
             const valid = dataset.data.map((value, index) => (Number.isFinite(value) ? index : -1)).filter(index => index >= 0);
