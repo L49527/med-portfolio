@@ -148,7 +148,7 @@ function recordFromRow(headers, r) {
     } else if (type === 'EPA' && (instRaw.includes('放射治療') || !instRaw || instRaw === "無" || instRaw === "未分類")) {
         const t = title;
         if (t.includes('電腦斷層') || t.includes('EPA1')) instRaw = 'CT';
-        else if (t.includes('一般診斷') || t.includes('EPA2')) instRaw = '一般攝影';
+        else if (t.includes('一般診斷') || t.includes('EPA2')) instRaw = 'X-ray';
         else if (t.includes('乳房攝影') || t.includes('Mammo') || t.includes('EPA3')) instRaw = 'Mammo';
         else if (t.includes('磁振造影') || t.includes('EPA4')) instRaw = 'MRI';
         else if (t.includes('血管攝影') || t.includes('EPA5')) instRaw = 'Angio';
@@ -180,7 +180,8 @@ function recordFromRow(headers, r) {
         teacherName: getValue("教師/主持人") || '未註明',
         trainingType: getValue("訓練別編號") || getValue("科別") || '未分類',
         trainingProgram: normalizeTrainingProgram(getValue("訓練類別")),
-        instrumentType: (instRaw || '').includes('總評估') ? '總評估' : (instRaw || ''),
+        // Older exports labelled general radiography EPA as 一般攝影; every other form calls it X-ray.
+        instrumentType: (instRaw || '').includes('總評估') ? '總評估' : (instRaw === '一般攝影' ? 'X-ray' : (instRaw || '')),
         stationDetails: getValue("各站成績") || '', // 新增：支援 v5.1 各站成績 (基礎課程細項)
         milestoneLevels: {},
         formFields: parseFormFields(getValue(OTHER_FIELDS_HEADER))

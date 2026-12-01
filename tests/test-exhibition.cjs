@@ -27,6 +27,7 @@ for (const file of ['import.js', 'app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
 }
 const run = code => vm.runInContext(code, context);
+const hasChart = title => nodes.chartGrid.children.some(card => card.innerHTML.includes(title));
 const chartTitled = title => {
     const index = nodes.chartGrid.children.findIndex(card => card.innerHTML.includes(title));
     assert.ok(index >= 0, `missing chart: ${title}`);
@@ -238,9 +239,27 @@ context.epaFixture = [
 run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: epaFixture })');
 assert.ok(!configs.some(config => config.type === 'radar'));
 assert.ok(chartTitled('EPA 信賴等級歷次趨勢 - CT'));
-assert.ok(chartTitled('EPA 信賴等級歷次趨勢 - MRI'), 'a single attempt still gets a trend chart');
-assert.equal(chartTitled('EPA 各儀器最近一次信賴等級').config.type, 'bar');
+assert.ok(!hasChart('EPA 信賴等級歷次趨勢 - MRI'), 'a single attempt has no trend chart');
+const epaSummary = chartTitled('EPA 各儀器最近一次信賴等級').config;
+assert.equal(epaSummary.type, 'bar');
+assert.equal(epaSummary.data.labels.map(label => label[0]).join(','), 'CT,MRI');
+assert.equal(epaSummary.data.datasets[0].pendingLabel, '未評');
 console.log('PASS: report palette and EPA trends');
+
+// One instrument, one EPA: no empty trend chart, the summary chart still shows it.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+context.singleEpa = [{ ...base, id: 's1', type: 'EPA', title: 'EPA2-一般診斷攝影檢查', instrumentType: 'X-ray', date: '2025-07-31', opaScores: { 1: '2B', 2: '2A', 3: '' } }];
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: singleEpa })');
+assert.ok(!hasChart('EPA 信賴等級歷次趨勢'));
+const single = chartTitled('EPA 各儀器最近一次信賴等級').config;
+assert.equal(JSON.stringify(single.data.datasets.map(set => set.data[0])), '[3,2,null]');
+// One instrument with several attempts: the trend chart is enough, no one-bar summary.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: epaFixture.slice(0, 2) })');
+assert.ok(chartTitled('EPA 信賴等級歷次趨勢 - CT'));
+assert.ok(!hasChart('EPA 各儀器最近一次信賴等級'));
+assert.equal(run(`analyzeCSV('執行日期,學員姓名,類型,表單標題,儀器別\\n"2026-07-31","測試學員","EPA","EPA2-一般診斷攝影檢查-放射診斷","一般攝影"')[0].instrumentType`), 'X-ray');
+console.log('PASS: single EPA attempts go to the summary chart; 一般攝影 becomes X-ray');
 
 // 基礎課程 with many long course names: horizontal bars, no empty slots, wrapped labels.
 configs.length = 0; nodes.chartGrid.children.length = 0;

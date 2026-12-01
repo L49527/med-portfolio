@@ -612,8 +612,8 @@ function renderEpaCharts(sName, sData) {
     const opaLabels = ['OPA 1', 'OPA 2', 'OPA 3'];
     const instGroups = groupBy(records, record => record.instrumentType || '未指定儀器');
 
-    // One trend chart per instrument (OPA 1–3 over the attempts), then the latest level of each instrument.
-    Object.entries(instGroups).forEach(([inst, list]) => {
+    // A trend needs two attempts: an instrument with a single EPA is shown only in the summary chart below.
+    Object.entries(instGroups).filter(([, list]) => list.length > 1).forEach(([inst, list]) => {
         const trend = [1, 2, 3].map(j => ({
             label: seriesRangeLabel(`OPA ${j}`, list.map(record => opaValue(record.opaScores?.[j])), formatOpa),
             legendName: `OPA ${j}`, legendRange: seriesRange(list.map(record => opaValue(record.opaScores?.[j])), formatOpa),
@@ -626,15 +626,20 @@ function renderEpaCharts(sName, sData) {
         });
     });
 
-    const instNames = Object.keys(instGroups);
-    if (instNames.length < 2) return;
+    // Summary: the latest level of every instrument, in the order the rotations happened.
+    // Skipped only when a single instrument already has its own trend chart.
+    const firstDate = list => list.map(record => record.date).sort()[0] || '';
+    const instNames = Object.keys(instGroups).sort((a, b) => firstDate(instGroups[a]).localeCompare(firstDate(instGroups[b])));
+    if (instNames.length === 1 && instGroups[instNames[0]].length > 1) return;
+    const latestOf = inst => [...instGroups[inst]].sort(byDate).pop();
     const labels = instNames.map(inst => {
         const list = instGroups[inst];
-        return [inst, `第 ${list.length} 次 ${shortDate(list[list.length - 1].date)}`];
+        return [inst, `第 ${list.length} 次 ${shortDate(latestOf(inst).date)}`];
     });
     const latest = [1, 2, 3].map(j => ({
         label: `OPA ${j}`,
-        data: instNames.map(inst => { const list = instGroups[inst]; return opaValue(list[list.length - 1].opaScores?.[j]); }),
+        data: instNames.map(inst => opaValue(latestOf(inst).opaScores?.[j])),
+        pendingLabel: '未評',
         backgroundColor: SERIES_COLORS[j - 1], borderColor: SERIES_COLORS[j - 1],
         borderWidth: 1, borderRadius: 5, maxBarThickness: 30
     }));
@@ -983,6 +988,25 @@ const valueLabels = {
         // the right of the point so they do not cover the axis numbers.
         const placed = new Map();
         const endLabels = options.labelPoints === 'ends' && !isBar;
+        // Bars without a value (an OPA not scored) get a red 未評 on the axis where the bar would stand.
+        if (isBar && !horizontal && chart.scales.x && chart.scales.y) {
+            const sets = chart.data.datasets.map((dataset, index) => ({ dataset, index })).filter(({ index }) => chart.isDatasetVisible(index));
+            const slot = chart.scales.x.width / Math.max(1, chart.data.labels.length) * (chart.options.categoryPercentage || 0.8) / Math.max(1, sets.length);
+            const baseY = chart.scales.y.getPixelForValue(chart.scales.y.min);
+            sets.forEach(({ dataset }, position) => {
+                if (!dataset.pendingLabel) return;
+                dataset.data.forEach((value, index) => {
+                    if (Number.isFinite(value)) return;
+                    const x = chart.scales.x.getPixelForValue(index) + (position - (sets.length - 1) / 2) * slot;
+                    ctx.font = `700 ${smallSize}px ${CHART_FONT_FAMILY}`;
+                    ctx.fillStyle = '#b91c1c';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'bottom';
+                    ctx.fillText(dataset.pendingLabel, x, baseY - 4);
+                });
+            });
+            ctx.fillStyle = '#0f172a';
+        }
         chart.data.datasets.forEach((dataset, datasetIndex) => {
             if (!chart.isDatasetVisible(datasetIndex)) return;
             const valid = dataset.data.map((value, index) => (Number.isFinite(value) ? index : -1)).filter(index => index >= 0);
