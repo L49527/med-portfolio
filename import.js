@@ -125,6 +125,12 @@ function parseFormFields(text) {
     return fields;
 }
 
+// Match the student's own response label, not a teacher's interview mentioning the student.
+function isStudentFeedbackLabel(label) {
+    const text = String(label ?? '').normalize('NFKC').trim();
+    return /^(?:學生|學員|受評者)\s*[-_－—：:]?\s*(?:回饋(?:意見)?|心得(?:回饋(?:意見)?)?|個案追蹤及心得回饋)\s*[:：]?$/.test(text);
+}
+
 // Builds one record from a header row and a data row (the e-Portfolio CSV layout).
 // HTML forms use the same function through toRecord(), so both paths give identical fields.
 function recordFromRow(headers, r) {
@@ -188,7 +194,7 @@ function recordFromRow(headers, r) {
         opaFeedbacks: { 1: '', 2: '', 3: '' },
         feedbackGood: getValue("表現良好項目") || '',
         feedbackNeeds: getValue("建議加強項目") || '',
-        studentFeedback: getValue("學員回饋意見") || getValue("評語/心得") || '',
+        studentFeedback: getValue("學員回饋意見") || getValue("學生回饋意見") || getValue("受評者回饋意見") || getValue("評語/心得") || '',
         teacherName: getValue("教師/主持人") || '未註明',
         trainingType: getValue("訓練別編號") || getValue("科別") || '未分類',
         trainingProgram: normalizeTrainingProgram(getValue("訓練類別")),
@@ -950,7 +956,9 @@ function analyzeHTML(raw) {
                 let labelText = labelElement.innerText.trim();
                 let content = textareaElement.value.trim() || textareaElement.innerText.trim();
 
-                if (content && !["無", "沒有", "無建議", "無。", "無建議。"].includes(content)) {
+                // An explicit student answer such as「無」is filled, even if it adds no suggestion.
+                const studentAnswer = ['DOPS', 'Mini-CEX', 'CbD'].includes(item.type) && isStudentFeedbackLabel(labelText);
+                if (content && (studentAnswer || !["無", "沒有", "無建議", "無。", "無建議。"].includes(content))) {
                     const fieldLabel = labelText.replace(/\s+/g, ' ').replace(/\s*[:：]\s*$/, '').trim();
                     if (fieldLabel) item.formFields.push({ label: fieldLabel, content });
                     // 偵測是否為感興趣的欄位
@@ -1070,8 +1078,14 @@ function toRecord(form) {
     form.feedbacks.forEach(f => {
         if (f.label.includes('良好') || f.label.includes('表現')) feedbackGood = f.content;
         else if (f.label.includes('加強') || f.label.includes('改善')) feedbackNeeds = f.content;
-        else if (f.label.includes('學員') || f.label.includes('心得')) studentFeedback = f.content;
+        else if (isStudentFeedbackLabel(f.label) || f.label.includes('學員') || f.label.includes('心得')) studentFeedback = f.content;
     });
+    if (['DOPS', 'Mini-CEX', 'CbD'].includes(form.type)) {
+        // Preserve the full label and the student's answer before content-only display deduplication.
+        // Keyword-shortened feedback labels can otherwise turn a teacher interview into a student response.
+        studentFeedback = (form.formFields || []).filter(field => isStudentFeedbackLabel(field.label))
+            .map(field => String(field.content ?? '').trim()).filter(Boolean).join('\n');
+    }
     const noScore = form.type === 'EPA' || form.type === 'Milestone' || form.title.toUpperCase().includes('EPA') || form.title.toUpperCase().includes('里程碑');
     const row = [
         form.date, form.studentName, form.teacherName, form.type, form.department, form.title, noScore ? '' : form.scoreRaw,

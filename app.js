@@ -4,7 +4,7 @@ let currentFilter = 'all';
 let currentTrainingFilter = 'all';
 let currentInstrumentFilter = 'all';
 let currentStudentFilter = 'all';
-let pendingOnly = false; // 只看未評
+let pendingOnly = false; // 只看未完成
 // Report parts the user chose to show and print; the cover page is always included.
 const REPORT_SECTIONS = ['overview', 'charts', 'feedback', 'counseling', 'records'];
 let reportSections = new Set(REPORT_SECTIONS);
@@ -13,6 +13,7 @@ let charts = {};
 let selectedChartItems = new Set(); // Track selected items for chart view
 let chartSelectionInitialized = false;
 let importStatusTimer = null;
+let pendingRelayConflicts = [];
 
 /* Display constants and helpers */
 // Report palette: calm colours that still separate in a black-and-white photocopy.
@@ -132,8 +133,10 @@ function recordsFromImportResult(result) {
 function formatImportSummary(summary) {
     const parts = [];
     if (summary.added > 0) parts.push(`已匯入 ${summary.added} 筆`);
-    else if (!summary.failedFiles.length) parts.push('本次無新增紀錄');
-    if (summary.duplicates > 0) parts.push(`略過 ${summary.duplicates} 筆重複紀錄`);
+    else if (!summary.failedFiles.length && !summary.updated && !summary.conflicts) parts.push('本次無新增紀錄');
+    if (summary.updated > 0) parts.push(`已更新 ${summary.updated} 筆`);
+    if (summary.conflicts > 0) parts.push(`${summary.conflicts} 筆差異待選擇`);
+    if (summary.duplicates > 0) parts.push(`略過 ${summary.duplicates} 筆相同或未增加內容的紀錄`);
     if (summary.failedFiles.length) {
         parts.push(`${summary.failedFiles.length} 個檔案匯入失敗（${summary.failedFiles.join('、')}）`);
     }
@@ -142,7 +145,7 @@ function formatImportSummary(summary) {
 
 function getImportSummaryState(summary) {
     if (summary.failedFiles.length === 0) return 'success';
-    return summary.added > 0 || summary.duplicates > 0 ? 'partial' : 'error';
+    return summary.added > 0 || summary.updated > 0 || summary.conflicts > 0 || summary.duplicates > 0 ? 'partial' : 'error';
 }
 
 function clearImportStatus() {
@@ -195,11 +198,106 @@ function showImportStatus(summary, { persist = false, retry = null, retryCount =
         retryButton.hidden = false;
     }
     renderImportDetails(summary);
-    if (summary.failedFiles.length || persist) {
+    if (summary.failedFiles.length || summary.conflicts || pendingRelayConflicts.length || persist) {
         document.getElementById('dismissImportStatus').hidden = false;
     } else {
         importStatusTimer = setTimeout(clearImportStatus, 4000);
     }
+}
+
+function queueRelayConflict(incoming, candidates, fileName) {
+    const candidateIds = candidates.map(record => record.id);
+    const signature = JSON.stringify([getRelayIdentityKey(incoming), getRelayContentKey(incoming), [...candidateIds].sort()]);
+    if (pendingRelayConflicts.some(conflict => conflict.signature === signature)) return;
+    pendingRelayConflicts.push({id:createImportedRecordId(), incoming:JSON.parse(JSON.stringify(incoming)),
+        candidateIds, targetId:candidateIds.length === 1 ? candidateIds[0] : '', fileName, signature});
+}
+
+function chooseRelayTarget(id, targetId) {
+    const conflict = pendingRelayConflicts.find(item => item.id === id);
+    if (conflict && conflict.candidateIds.includes(targetId)) conflict.targetId = targetId;
+    renderRelayConflicts();
+}
+
+function relayChoiceKey(target, field) { return JSON.stringify([target.id,field.key]); }
+function relayChoiceFingerprint(target, field) {
+    return JSON.stringify([getRelayFields(target).get(field.key)?.text || '',field.text]);
+}
+function chooseRelayField(id, index, value) {
+    const conflict = pendingRelayConflicts.find(item => item.id === id);
+    const target = conflict && historyData.find(record => record.id === conflict.targetId);
+    if (!target || !['existing','incoming'].includes(value)) return;
+    const comparison = compareRelayRecords(target,conflict.incoming);
+    const field = [...comparison.fills,...comparison.conflicts][index];
+    if (!field) return;
+    (conflict.choices ||= {})[relayChoiceKey(target,field)] = {value,fingerprint:relayChoiceFingerprint(target,field)};
+}
+function relayFieldChoice(conflict, target, field) {
+    const choice = conflict.choices?.[relayChoiceKey(target,field)];
+    return choice?.fingerprint === relayChoiceFingerprint(target,field) ? choice.value : 'existing';
+}
+
+function renderRelayConflicts() {
+    const panel = document.getElementById('relayPanel');
+    const container = document.getElementById('relayConflicts');
+    if (!panel || !container) return;
+    panel.hidden = !pendingRelayConflicts.length;
+    const count = document.getElementById('relayConflictCount');
+    if (count) count.textContent = String(pendingRelayConflicts.length);
+    container.innerHTML = pendingRelayConflicts.map(conflict => {
+        const candidates = conflict.candidateIds.map(id => historyData.find(record => record.id === id)).filter(Boolean);
+        const target = candidates.find(record => record.id === conflict.targetId);
+        const incoming = conflict.incoming;
+        const identity = [incoming.studentName,incoming.date,incoming.teacherName].map(escapeAssessmentText).join(' · ');
+        const selector = candidates.length > 1 || (!target && candidates.length) ? `<label>要更新哪筆原紀錄？<select onchange="chooseRelayTarget('${conflict.id}',this.value)">
+            <option value="">請選擇原紀錄</option>${candidates.map((record,index) => `<option value="${escapeAssessmentText(record.id)}"${record === target ? ' selected' : ''}>${escapeAssessmentText([`原紀錄 ${index + 1}`,record.instrumentType || '未分類儀器',displayScore(record.scoreRaw) || '未評',relayStudentFeedback(record).slice(0,40) || '學生回饋空白'].join(' · '))}</option>`).join('')}</select></label>` : '';
+        let differences = '';
+        if (target) {
+            const comparison = compareRelayRecords(target,incoming);
+            const old = getRelayFields(target);
+            differences = `<div class="relay-table-wrap"><table class="relay-table"><thead><tr><th>欄位</th><th>原有內容</th><th>本次匯入內容</th><th>採用</th></tr></thead><tbody>${[...comparison.fills,...comparison.conflicts].map((field,index) => {
+                const conflicting = comparison.conflicts.includes(field);
+                const choice = relayFieldChoice(conflict,target,field);
+                return `<tr><th>${escapeAssessmentText(field.label)}</th><td>${escapeAssessmentText(old.get(field.key)?.value || '（空白）')}</td><td>${escapeAssessmentText(field.value)}</td><td>${conflicting ? `<select id="relay-choice-${conflict.id}-${index}" aria-label="${escapeAssessmentText(field.label)}採用內容" onchange="chooseRelayField('${conflict.id}',${index},this.value)"><option value="existing"${choice === 'existing' ? ' selected' : ''}>保留原有內容</option><option value="incoming"${choice === 'incoming' ? ' selected' : ''}>採用本次內容</option></select>` : '補入空白欄位'}</td></tr>`;
+            }).join('')}</tbody></table></div>`;
+            if (!comparison.fills.length && !comparison.conflicts.length) differences = '<p>本次沒有需要更新的欄位，原有內容會保留。</p>';
+        }
+        return `<section class="relay-conflict"><h3>${escapeAssessmentText(incoming.title)}</h3><p>${identity}</p><p class="relay-source">來源：${escapeAssessmentText(conflict.fileName)}</p>
+            ${selector}${!candidates.length ? '<p>原紀錄已移除，可略過或另存為新紀錄。</p>' : ''}${differences}
+            ${conflict.notice ? `<p role="status">${escapeAssessmentText(conflict.notice)}</p>` : ''}
+            <div class="relay-actions"><button type="button" class="primary-btn" onclick="applyRelayConflict('${conflict.id}','merge')"${target ? '' : ' disabled'}>套用選擇</button>
+            <button type="button" class="secondary-btn" onclick="applyRelayConflict('${conflict.id}','keep')">略過本次內容</button>
+            <button type="button" class="secondary-btn" onclick="applyRelayConflict('${conflict.id}','separate')">另存為新紀錄</button></div></section>`;
+    }).join('');
+}
+
+function applyRelayConflict(id, action, choices = null) {
+    const conflict = pendingRelayConflicts.find(item => item.id === id);
+    if (!conflict) return false;
+    let added = 0, updated = 0;
+    if (action === 'merge') {
+        const target = historyData.find(record => record.id === conflict.targetId && conflict.candidateIds.includes(record.id));
+        if (!target) return false;
+        const comparison = compareRelayRecords(target, conflict.incoming);
+        const changes = [...comparison.fills];
+        comparison.conflicts.forEach((field,index) => {
+            const choice = choices ? choices[field.key] : relayFieldChoice(conflict,target,field);
+            if (choice === 'incoming') changes.push(field);
+        });
+        if (changes.length) { Object.assign(target,applyRelayChanges(target,changes)); updated = 1; }
+    } else if (action === 'separate') {
+        const record = {...conflict.incoming,id:createImportedRecordId()};
+        historyData.push(record);
+        addImportedRecordsToChartSelection([record]);
+        added = 1;
+    } else if (action !== 'keep') return false;
+    pendingRelayConflicts = pendingRelayConflicts.filter(item => item.id !== id);
+    fixBoneDensityRecords(historyData);
+    updateFilterOptions();
+    switchView('card');
+    renderRelayConflicts();
+    showImportStatus({added,updated,duplicates:0,conflicts:pendingRelayConflicts.length,failedFiles:[]}, {persist:true});
+    return true;
 }
 
 /* Report helpers */
@@ -449,6 +547,7 @@ function deleteItem(id) {
     if (confirm('確定要刪除此筆評量紀錄嗎？')) {
         historyData = historyData.filter(item => item.id !== id);
         selectedChartItems.delete(id);
+        renderRelayConflicts();
         updateFilterOptions();
         switchView(currentViewMode());
     }
@@ -456,6 +555,8 @@ function deleteItem(id) {
 
 function resetData() {
     historyData = [];
+    pendingRelayConflicts = [];
+    renderRelayConflicts();
     selectedChartItems.clear();
     chartSelectionInitialized = false;
     currentFilter = 'all';
@@ -1158,7 +1259,7 @@ function renderCards() {
     if (filtered.length === 0) {
         container.innerHTML = historyData.length
             ? (pendingOnly
-                ? '<div class="empty-start"><i class="fas fa-circle-check"></i><p class="empty-start-title">目前篩選範圍內沒有未評的紀錄</p><p class="empty-start-hint">再按一次「只看未評」可顯示全部紀錄。</p></div>'
+                ? '<div class="empty-start"><i class="fas fa-circle-check"></i><p class="empty-start-title">目前篩選範圍內沒有未完成的紀錄</p><p class="empty-start-hint">再按一次「只看未完成」可顯示全部紀錄。</p></div>'
                 : '<div class="empty-start"><i class="fas fa-filter"></i><p class="empty-start-title">目前沒有符合篩選條件的紀錄</p><p class="empty-start-hint">請調整上方的評量類型、訓練別、儀器別或學員篩選。</p></div>')
             : emptyStartMarkup();
         return;
@@ -1174,6 +1275,28 @@ const SCORELESS_TITLE = /案例數|Case\s*Log|全人照護|心得報告|跨領�
 
 function expectsScore(record) {
     return SCORED_TYPES.has(record.type) && !SCORELESS_TITLE.test(record.title || '');
+}
+
+const STUDENT_FEEDBACK_TYPES = new Set(['DOPS', 'Mini-CEX', 'CbD']);
+
+function studentFeedbackText(record) {
+    return [record.studentFeedback, ...(record.formFields || [])
+        .filter(field => isStudentFeedbackLabel(field.label)).map(field => field.content)]
+        .map(text => String(text ?? '').trim()).filter(Boolean).join('\n');
+}
+
+function isCumulativeRecord(record) {
+    return /學期測驗|成績總評量表/.test(String(record.title || '').normalize('NFKC'));
+}
+
+function completionStatusHtml(record) {
+    if (isCumulativeRecord(record)) {
+        return unscoredReasons(record).length
+            ? '<p class="cumulative-note">累計表：尚有未評項目（不計入未完成筆數）</p>' : '';
+    }
+    const reasons = pendingReasons(record);
+    return reasons.length
+        ? `<div class="record-completion" aria-label="未完成原因">${reasons.map(reason => pendingBadge(reason)).join('')}</div>` : '';
 }
 const TYPE_BADGE = {
     EPA: 'bg-blue-600', Milestone: 'bg-teal-600', DOPS: 'bg-purple-600', CbD: 'bg-emerald-600',
@@ -1192,7 +1315,7 @@ function recordSection(label, text, tone = 'other') {
 
 function stationRows(record) {
     const stations = String(record.stationDetails || '').split(';')
-        .map(part => part.split(':')).filter(([label, value]) => label?.trim() && value?.trim());
+        .map(part => part.split(':')).filter(([label, value]) => label?.trim() && value !== undefined);
     if (!stations.length) return '';
     const pending = stations.filter(([, value]) => isPendingValue(value)).length;
     const summary = pending ? ` ${pendingBadge(`${pending}/${stations.length} 站未評`)}` : '';
@@ -1252,6 +1375,7 @@ function recordCardHtml(d, showStudent) {
         </div>
         <h3 class="record-card-title">${escapeAssessmentText(d.title)}</h3>
         <p class="record-card-sub">${sub}</p>
+        ${completionStatusHtml(d)}
         <div class="record-sections">${recordBodyHtml(d)}</div>
     </article>`;
 }
@@ -1303,6 +1427,8 @@ function compareGroupHtml(type, item, list, anchor) {
     const head = list.map(d => `<th scope="col"><span class="cmp-attempt">第 ${attempt(d)} 次</span><span class="cmp-date">${escapeAssessmentText(d.date)}</span><span class="cmp-teacher">${escapeAssessmentText(d.teacherName || '')}</span></th>`).join('');
     const rows = [];
     const has = getText => list.some(d => String(getText(d) ?? '').trim());
+    if (has(completionStatusHtml)) rows.push(compareRow('完成狀態', 'other', list.map(d =>
+        `<td>${completionStatusHtml(d) || '<span class="cmp-empty">—</span>'}</td>`)));
     if (type === 'Milestone') {
         rows.push(compareRow('核心能力平均', 'score', list.map(d => {
             const avg = milestoneOverall(d);
@@ -1332,7 +1458,7 @@ function compareGroupHtml(type, item, list, anchor) {
         if (has(contextOf)) rows.push(compareRow('評量內容', 'context', list.map(d => `<td>${compareText(contextOf(d))}</td>`)));
         if (has(d => d.feedbackGood)) rows.push(compareRow('表現良好', 'good', list.map(d => `<td>${compareText(d.feedbackGood)}</td>`)));
         if (has(d => d.feedbackNeeds)) rows.push(compareRow('建議加強', 'needs', list.map(d => `<td>${compareText(d.feedbackNeeds)}</td>`)));
-        if (has(d => d.studentFeedback)) rows.push(compareRow('學員回饋', 'student', list.map(d => `<td>${compareText(d.studentFeedback)}</td>`)));
+        if (has(studentFeedbackText)) rows.push(compareRow('學員回饋', 'student', list.map(d => `<td>${compareText(studentFeedbackText(d))}</td>`)));
     }
     return `<section class="cmp-group" id="${anchor}">
         <header class="cmp-head">
@@ -1503,8 +1629,7 @@ initializeEPortfolioTransfer();
 // silent: the caller shows the result itself (the e-Portfolio import adds its own failures and retry).
 async function handleFiles(files, { silent = false } = {}) {
     if (!files || files.length === 0) return;
-    const summary = { added: 0, duplicates: 0, failedFiles: [], duplicateRecords: [], failedReasons: {} };
-    const knownContent = new Set(historyData.map(getRecordContentKey));
+    const summary = { added: 0, updated: 0, conflicts: 0, duplicates: 0, failedFiles: [], duplicateRecords: [], failedReasons: {} };
     const usedIds = new Set(historyData.map(item => item && item.id).filter(id => id !== undefined && id !== null));
     const overlay = typeof document !== 'undefined' ? document.getElementById('progressOverlay') : null;
     if (overlay) overlay.hidden = false;
@@ -1519,12 +1644,41 @@ async function handleFiles(files, { silent = false } = {}) {
                 }
 
                 const records = recordsFromImportResult(readPortfolioFile(await file.text(), fileName));
+                // Match against the records present before this file. Repeated identities inside one
+                // source file are not silently collapsed into the first row in that same file.
+                const existing = [...historyData];
+                const incomingGroups = groupBy(records, record => getRelayIdentityKey(record) || record.id);
                 const addedRecords = [];
                 records.forEach(record => {
                     const contentKey = getRecordContentKey(record);
-                    if (knownContent.has(contentKey)) {
+                    const candidates = findRelayCandidates(existing, record);
+                    const sameContent = candidates.some(candidate => getRelayContentKey(candidate) === getRelayContentKey(record));
+                    if (historyData.some(item => getRecordContentKey(item) === contentKey) || sameContent) {
                         summary.duplicates += 1;
                         summary.duplicateRecords.push({ title: record.title, date: record.date, type: record.type });
+                        return;
+                    }
+
+                    if (candidates.length) {
+                        const key = getRelayIdentityKey(record);
+                        const incomingSiblings = incomingGroups[key] || [];
+                        const ambiguousIncoming = new Set(incomingSiblings
+                            .filter(item => findRelayCandidates(existing,item).some(candidate => candidates.includes(candidate)))
+                            .map(getRelayContentKey)).size > 1;
+                        if (candidates.length > 1 || ambiguousIncoming) {
+                            queueRelayConflict(record,candidates,fileName);
+                            summary.conflicts += 1;
+                            return;
+                        }
+                        const comparison = compareRelayRecords(candidates[0],record);
+                        if (comparison.conflicts.length) {
+                            // Hold the entire incoming version: skip/separate must leave the original untouched.
+                            queueRelayConflict(record,candidates,fileName);
+                            summary.conflicts += 1;
+                        } else if (comparison.fills.length) {
+                            Object.assign(candidates[0],applyRelayChanges(candidates[0],comparison.fills));
+                            summary.updated += 1;
+                        } else summary.duplicates += 1;
                         return;
                     }
 
@@ -1533,7 +1687,6 @@ async function handleFiles(files, { silent = false } = {}) {
                         while (usedIds.has(record.id)) record.id = createImportedRecordId();
                     }
                     usedIds.add(record.id);
-                    knownContent.add(contentKey);
                     historyData.push(record);
                     addedRecords.push(record);
                     summary.added += 1;
@@ -1552,8 +1705,10 @@ async function handleFiles(files, { silent = false } = {}) {
 
     // Separate HTML files of one rotation are only recognisable as bone density together.
     fixBoneDensityRecords(historyData);
+    summary.conflicts = pendingRelayConflicts.length;
     updateFilterOptions();
     switchView('card');
+    renderRelayConflicts();
     if (!silent) showImportStatus(summary);
     return summary;
 }
@@ -1588,7 +1743,7 @@ function setSelectOptions(id, defaultOption, values, selected) {
     select.value = selected;
 }
 
-// Records left by the type, training, instrument and student filters (before 只看未評).
+// Records left by the type, training, instrument and student filters (before 只看未完成).
 function getBaseFilteredData() {
     let data = currentFilter === 'all' ? historyData : historyData.filter(d => d.type === currentFilter);
     if (currentTrainingFilter !== 'all') data = data.filter(d => d.trainingType === currentTrainingFilter);
@@ -1597,7 +1752,7 @@ function getBaseFilteredData() {
     return data;
 }
 
-// 只看未評 narrows the record cards and comparison tables; the report always uses every record.
+// 只看未完成 narrows the record cards and comparison tables; the report always uses every record.
 function getFilteredData() {
     const data = getBaseFilteredData();
     return pendingOnly && currentViewMode() !== 'chart' ? data.filter(isPendingRecord) : data;
@@ -1605,7 +1760,7 @@ function getFilteredData() {
 
 // What is still unscored on a record: its total, its stations, or (EPA/Milestone) every level.
 // A blank OPA 2/3 is not counted: short rotations assess only OPA 1.
-function pendingReasons(record) {
+function unscoredReasons(record) {
     const reasons = [];
     if (record.type === 'EPA') {
         if (![1, 2, 3].some(i => String(record.opaScores?.[i] ?? '').trim())) reasons.push('OPA 未評');
@@ -1620,6 +1775,14 @@ function pendingReasons(record) {
         .map(part => part.split(':')).filter(([label, value]) => label?.trim() && value !== undefined);
     const pending = stations.filter(([, value]) => isPendingValue(value)).length;
     if (pending) reasons.push(`${pending}/${stations.length} 站未評`);
+    return reasons;
+}
+
+function pendingReasons(record) {
+    // Cumulative forms cannot be judged overdue without their training schedule.
+    if (isCumulativeRecord(record)) return [];
+    const reasons = unscoredReasons(record);
+    if (STUDENT_FEEDBACK_TYPES.has(record.type) && !studentFeedbackText(record)) reasons.push('學生回饋未填');
     return reasons;
 }
 

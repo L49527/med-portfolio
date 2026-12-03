@@ -749,7 +749,10 @@ body.presenting .print-header-inner .print-sub { font-size: 13px; color: #64748b
 .record-score.is-pending .pending-badge { font-size: 18px; padding: 4px 14px; color: #b91c1c; }
 @media print { .pending-badge { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 
-/* 只看未評 */
+.record-completion { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.cumulative-note { margin: 8px 0; color: #475569; font-size: 13px; line-height: 1.6; }
+
+/* 只看未完成 */
 .filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .pending-filter-btn {
     display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 16px;
@@ -768,3 +771,23 @@ body.presenting .print-header-inner .print-sub { font-size: 13px; color: #64748b
 .report-dept-heading h2 { font-size: 24px; font-weight: 800; color: #0f766e; }
 .report-dept-heading p { font-size: 14px; font-weight: 600; color: #64748b; }
 @media print { .report-dept-heading { break-before: page; break-after: avoid; } }
+
+/* 接力匯入差異：保留在頁面上直到逐筆處理。 */
+.relay-panel { margin: 8px 24px; padding: 12px 16px; border: 1px solid #f59e0b; border-radius: 12px; background: #fffbeb; max-height: 55vh; overflow: auto; }
+.relay-panel[hidden] { display: none; }
+.relay-panel > summary { font-weight: 700; color: #92400e; cursor: pointer; }
+.relay-panel p { margin: 8px 0; line-height: 1.6; font-size: 14px; }
+.relay-conflict { padding: 12px 0; border-top: 1px solid #fcd34d; }
+.relay-conflict h3 { font-weight: 700; overflow-wrap: anywhere; }
+.relay-source { color: #64748b; overflow-wrap: anywhere; }
+.relay-conflict label { display: block; font-size: 14px; font-weight: 600; }
+.relay-conflict select { display: block; max-width: 100%; min-height: 40px; padding: 6px; border: 1px solid #cbd5e1; border-radius: 6px; background: white; }
+.relay-table-wrap { max-width: 100%; overflow-x: auto; margin: 12px 0; }
+.relay-table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 14px; }
+.relay-table th, .relay-table td { padding: 8px; border: 1px solid #e2e8f0; text-align: left; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 360px; }
+.relay-table th { background: #f8fafc; }
+.relay-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.relay-actions button { min-height: 44px; }
+.relay-actions button:disabled { opacity: .5; cursor: not-allowed; }
+@media (max-width: 600px) { .relay-panel { margin: 8px 12px; padding: 10px; } }
+@media print { .relay-panel { display: none !important; } }

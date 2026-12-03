@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>評量展示助手 v2.11</title>
+    <title>評量展示助手 v2.13</title>
 
     <link rel="manifest" href="manifest.json">
     <link rel="apple-touch-icon" href="logo.png">
@@ -17,7 +17,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
     <!-- ?v= must match the version shown in the header; change both on every release so browsers load the new files. -->
-    <link rel="stylesheet" href="style.css?v=2.11">
+    <link rel="stylesheet" href="style.css?v=2.13">
 </head>
 
 <body class="h-screen flex flex-col text-slate-800 bg-slate-50">
@@ -27,7 +27,7 @@
             <img src="logo.png" alt="輔大醫院" class="h-12">
             <div>
                 <h1 class="text-lg font-semibold text-slate-800 leading-tight">輔仁大學附設醫院 <span
-                        class="text-teal-600">評量展示助手</span> <span class="app-version">v2.11</span></h1>
+                        class="text-teal-600">評量展示助手</span> <span class="app-version">v2.13</span></h1>
                 <p class="text-[10px] text-slate-500">Fu Jen Catholic University Hospital | Medical Education Assessment</p>
             </div>
         </div>
@@ -95,7 +95,7 @@
                 </div>
                 <div class="filter-actions">
                 <button type="button" id="pendingFilterButton" class="pending-filter-btn" onclick="togglePendingFilter()" aria-pressed="false" hidden>
-                    <i class="fas fa-circle-exclamation" aria-hidden="true"></i> 只看未評 <span id="pendingFilterCount" class="pending-filter-count">0</span>
+                    <i class="fas fa-circle-exclamation" aria-hidden="true"></i> 只看未完成 <span id="pendingFilterCount" class="pending-filter-count">0</span>
                 </button>
                 <button id="sortButton" onclick="toggleSort()"
                     class="bg-slate-50 hover:bg-teal-50 text-slate-600 px-5 py-2.5 rounded-2xl text-sm font-semibold border border-slate-200 shadow-sm transition-colors">
@@ -116,6 +116,11 @@
                     <div class="import-details-body"></div>
                 </details>
             </div>
+            <details id="relayPanel" class="relay-panel" hidden>
+                <summary>接力匯入：<span id="relayConflictCount">0</span> 筆差異待選擇</summary>
+                <p>以下紀錄尚未更新，請確認要採用的內容；尚未套用的版本不會納入報告或匯出。重新整理前請先處理並匯出。</p>
+                <div id="relayConflicts"></div>
+            </details>
             <p id="eportfolioTransferStatus" class="empty:hidden bg-teal-50 px-6 py-2 text-sm font-bold text-teal-800" role="status"></p>
 
             <div class="flex-1 p-6 overflow-y-auto" id="historyContainer">
@@ -179,8 +184,9 @@
         <p class="import-progress-message" role="status">正在讀取資料並匯入…</p>
     </div>
 
-    <script src="import.js?v=2.11"></script>
-    <script src="app.js?v=2.11"></script>
+    <script src="import.js?v=2.13"></script>
+    <script src="relay.js?v=2.13"></script>
+    <script src="app.js?v=2.13"></script>
 </body>
 
 </html>
