@@ -5,3 +5,4 @@ require('./test-exhibition.cjs');
 require('./test-completion.cjs');
 
 require('./test-relay.cjs');
+require('./test-transfer.cjs');

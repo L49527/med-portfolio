@@ -1207,6 +1207,116 @@ async function sendEPortfolioForms(appUrl, pairingKey) {
     };
 }
 
+/* Cross-tab hand-off: the bookmark always opens a new tab, but the user may already have loaded a
+   CSV in another tab of the app. Same-origin tabs talk over a BroadcastChannel; the new tab gives the
+   forms to the tab that holds data, where the relay rules fill in what is missing. */
+const TAB_TRANSFER_CHANNEL = 'med-portfolio-transfer';
+
+function newTransferId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function isTransferPayload(data) {
+    return Array.isArray(data?.files) && Array.isArray(data.failedFiles) &&
+        data.files.every(file => file instanceof File && /\.html$/i.test(file.name)) &&
+        data.failedFiles.every(name => typeof name === 'string');
+}
+
+// Adds the forms e-Portfolio could not deliver to the result of importing the ones it did.
+function mergeTransferFailures(summary, data) {
+    const reasons = data.failedReasons && typeof data.failedReasons === 'object' ? data.failedReasons : {};
+    const failedReasons = { ...summary.failedReasons };
+    data.failedFiles.forEach(name => { failedReasons[name] = typeof reasons[name] === 'string' ? reasons[name] : '讀取失敗'; });
+    return { ...summary, failedFiles: [...data.failedFiles, ...summary.failedFiles], failedReasons };
+}
+
+function describeLoadedData() {
+    const students = [...new Set(historyData.map(record => record.studentName).filter(Boolean))];
+    const names = students.slice(0, 3).join('、') + (students.length > 3 ? ` 等 ${students.length} 位` : '');
+    return `${names || '未知學員'}・${historyData.length} 筆`;
+}
+
+// Every open copy of the app answers who holds data, and imports forms addressed to it.
+function listenForTabTransfers(channel, tabId) {
+    channel.addEventListener('message', async ({ data }) => {
+        if (data?.type === 'find-tabs' && typeof data.request === 'string' && historyData.length) {
+            channel.postMessage({ type: 'tab-info', request: data.request, tabId, label: describeLoadedData() });
+            return;
+        }
+        if (data?.type !== 'deliver' || data.to !== tabId || typeof data.request !== 'string' || !isTransferPayload(data)) return;
+        channel.postMessage({ type: 'accepted', request: data.request });
+        const status = document.getElementById('eportfolioTransferStatus');
+        status.textContent = `已收到書籤分頁送來的 ${data.files.length} 張 e-Portfolio 表單，正在合併…`;
+        const summary = (data.files.length ? await queuePortfolioImport(() => data.files, null, { silent: true }) : null) ??
+            { added: 0, updated: 0, conflicts: 0, duplicates: 0, failedFiles: [], duplicateRecords: [], failedReasons: {} };
+        const result = mergeTransferFailures(summary, data);
+        status.textContent = result.failedFiles.length
+            ? '已合併書籤分頁送來的 e-Portfolio 表單。失敗的表單請在書籤開出的分頁按「重試」。'
+            : '已合併書籤分頁送來的 e-Portfolio 表單。';
+        showImportStatus(result, { persist: true, retried: Boolean(data.retried) });
+        channel.postMessage({ type: 'delivered', request: data.request, summary: JSON.parse(JSON.stringify(result)) });
+    });
+}
+
+// Asks the other tabs which of them hold data; answers arrive within a moment.
+function findDataTabs(channel, wait = 500) {
+    const request = newTransferId();
+    return new Promise(resolve => {
+        const tabs = [];
+        const onMessage = ({ data }) => {
+            if (data?.type !== 'tab-info' || data.request !== request || typeof data.tabId !== 'string' ||
+                tabs.some(tab => tab.tabId === data.tabId)) return;
+            tabs.push({ tabId: data.tabId, label: String(data.label || '') });
+        };
+        channel.addEventListener('message', onMessage);
+        channel.postMessage({ type: 'find-tabs', request });
+        setTimeout(() => {
+            channel.removeEventListener('message', onMessage);
+            resolve(tabs);
+        }, wait);
+    });
+}
+
+// Resolves with the receiving tab's import result, or null when that tab no longer answers.
+function deliverToTab(channel, tabId, payload, acceptWait = 3000) {
+    const request = newTransferId();
+    return new Promise(resolve => {
+        const timer = setTimeout(() => finish(null), acceptWait);
+        function finish(value) {
+            clearTimeout(timer);
+            channel.removeEventListener('message', onMessage);
+            resolve(value);
+        }
+        function onMessage({ data }) {
+            if (data?.request !== request) return;
+            // Once accepted, the import may take a while for a long list; wait for it.
+            if (data.type === 'accepted') clearTimeout(timer);
+            else if (data.type === 'delivered') finish(data.summary && Array.isArray(data.summary.failedFiles) ? data.summary : null);
+        }
+        channel.addEventListener('message', onMessage);
+        channel.postMessage({ type: 'deliver', request, to: tabId, ...payload });
+    });
+}
+
+// One tab with data is used directly; with several, the user picks; null means import here.
+function chooseTransferTarget(tabs) {
+    if (tabs.length < 2) return Promise.resolve(tabs[0] || null);
+    const choice = document.getElementById('eportfolioTargetChoice');
+    return new Promise(resolve => {
+        choice.innerHTML = '<p>有多個分頁已匯入資料，要把表單送到哪一個？</p>' +
+            tabs.map((tab, index) => `<button type="button" class="secondary-btn" data-index="${index}">${escapeAssessmentText(tab.label)}</button>`).join('') +
+            '<button type="button" class="secondary-btn" data-index="-1">在這個分頁匯入</button>';
+        choice.querySelectorAll('button').forEach(button => {
+            button.onclick = () => {
+                choice.hidden = true;
+                choice.innerHTML = '';
+                resolve(tabs[Number(button.dataset.index)] || null);
+            };
+        });
+        choice.hidden = false;
+    });
+}
+
 function initializeEPortfolioTransfer() {
     const bookmark = document.getElementById('eportfolioBookmark');
     if (!bookmark || !window.isSecureContext || !/^https?:$/.test(window.location?.protocol)) return;
@@ -1235,6 +1345,9 @@ function initializeEPortfolioTransfer() {
     document.getElementById('eportfolioBookmarkNotice').textContent =
         '把下方連結拖到瀏覽器書籤列。回 e-Portfolio 開啟「表單明細」，再點書籤。';
 
+    const tabChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(TAB_TRANSFER_CHANNEL) : null;
+    if (tabChannel) listenForTabTransfers(tabChannel, newTransferId());
+
     if (!params.has('epImport')) return;
     history.replaceState(null, '', appUrl.href);
     const status = document.getElementById('eportfolioTransferStatus');
@@ -1254,6 +1367,7 @@ function initializeEPortfolioTransfer() {
     let timer = setTimeout(interrupted, 90_000);
     status.textContent = '已連線，等待 e-Portfolio 讀取表單…';
     let retrying = false;
+    let target; // undefined: not decided yet; null: import in this tab; otherwise the tab that holds data
     port.onmessage = async ({ data }) => {
         if (Number.isSafeInteger(data?.processed) && Number.isSafeInteger(data.total)) {
             clearTimeout(timer);
@@ -1262,19 +1376,34 @@ function initializeEPortfolioTransfer() {
             status.textContent = `${retrying ? '正在重試失敗的表單' : '正在讀取 e-Portfolio 表單'} ${data.processed}／${data.total}，失敗 ${failed}`;
             return;
         }
-        if (!Array.isArray(data?.files) || !Array.isArray(data.failedFiles) ||
-            !data.files.every(file => file instanceof File && /\.html$/i.test(file.name)) ||
-            !data.failedFiles.every(name => typeof name === 'string')) return;
+        if (!isTransferPayload(data)) return;
 
         clearTimeout(timer);
-        status.textContent = '';
-        const summary = (await queuePortfolioImport(() => data.files, null, { silent: true })) ??
-            { added: 0, duplicates: 0, failedFiles: [] };
+        if (target === undefined) {
+            status.textContent = '正在尋找已匯入資料的分頁…';
+            target = tabChannel ? await chooseTransferTarget(await findDataTabs(tabChannel)) : null;
+        }
+        let result = null;
+        let fellBack = false;
+        if (target) {
+            status.textContent = `正在送到「${target.label}」的分頁…`;
+            result = await deliverToTab(tabChannel, target.tabId, {
+                files: data.files, failedFiles: data.failedFiles,
+                failedReasons: data.failedReasons, retried: Boolean(data.retried)
+            });
+            if (!result) { target = null; fellBack = true; }
+        }
+        const forwarded = Boolean(result);
+        if (!result) {
+            const summary = (await queuePortfolioImport(() => data.files, null, { silent: true })) ??
+                { added: 0, updated: 0, conflicts: 0, duplicates: 0, failedFiles: [], duplicateRecords: [], failedReasons: {} };
+            result = mergeTransferFailures(summary, data);
+        }
         const failedIndexes = Array.isArray(data.failedIndexes) ? data.failedIndexes.filter(Number.isSafeInteger) : [];
-        const reasons = data.failedReasons && typeof data.failedReasons === 'object' ? data.failedReasons : {};
-        const failedReasons = { ...summary.failedReasons };
-        data.failedFiles.forEach(name => { failedReasons[name] = typeof reasons[name] === 'string' ? reasons[name] : '讀取失敗'; });
-        const result = { ...summary, failedFiles: [...data.failedFiles, ...summary.failedFiles], failedReasons };
+        status.textContent = forwarded
+            ? `已送到「${target.label}」的分頁，請切換回該分頁查看。` + (failedIndexes.length ? '' : '這個分頁將自動關閉。')
+            : fellBack ? '原本的分頁沒有回應，已改在這個分頁匯入。' : '';
+        if (forwarded && !failedIndexes.length) setTimeout(() => window.close(), 3000);
         // Forms that e-Portfolio could not deliver can be fetched again while its tab is still open.
         const retry = failedIndexes.length ? () => {
             retrying = true;

@@ -589,6 +589,7 @@ body.presenting .app-header,
 body.presenting #filterBar,
 body.presenting .import-status-row,
 body.presenting #eportfolioTransferStatus,
+body.presenting #eportfolioTargetChoice,
 body.presenting #reportToolbar { display: none !important; }
 body.presenting #chartGrid { max-width: 1200px; margin: 0 auto; grid-template-columns: 1fr !important; }
 body.presenting .print-header { display: block; }
@@ -791,3 +792,8 @@ body.presenting .print-header-inner .print-sub { font-size: 13px; color: #64748b
 .relay-actions button:disabled { opacity: .5; cursor: not-allowed; }
 @media (max-width: 600px) { .relay-panel { margin: 8px 12px; padding: 10px; } }
 @media print { .relay-panel { display: none !important; } }
+
+/* Bookmark tab: choose which open tab receives the e-Portfolio forms */
+.transfer-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 10px 24px; background: #f0fdfa; border-bottom: 1px solid #99f6e4; }
+.transfer-choice[hidden] { display: none; }
+.transfer-choice p { width: 100%; margin: 0; font-size: 14px; font-weight: 700; color: #115e59; }
