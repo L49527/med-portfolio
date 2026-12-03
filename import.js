@@ -204,6 +204,9 @@ function recordFromRow(headers, r) {
         milestoneLevels: {},
         formFields: parseFormFields(getValue(OTHER_FIELDS_HEADER))
     };
+    // Where the form lives in e-Portfolio; this tool's own CSV keeps it so the bookmark can skip complete forms.
+    const formCode = getValue('表單代碼');
+    if (formCode) item.formCode = formCode;
 
     // 學期測驗：總分是各站平均，只算已評分的站（舊版匯出把未評的 0 也平均進去）
     if ((title.includes('學期測驗') || title.includes('成績紀錄表')) && item.stationDetails) {
@@ -1111,6 +1114,17 @@ return { analyzeHTML, parseCSV, toRecord };
 const PORTFOLIO_FILE_EXTENSION = /\.(?:html?|csv)$/i;
 
 // This function is serialized into the user's bookmark and runs on the e-Portfolio page.
+// Changing it changes the bookmark: users must drag the bookmark again to get the new version.
+//
+// Message order on the MessagePort between this page (e-Portfolio) and the app tab it opens:
+//   app → bookmark  window message 'med-portfolio-ready' carrying the port
+//   bookmark → app  { type:'form-list', codes }  every form on the list, by e-Portfolio code (v2.15)
+//   app → bookmark  { skip }                     codes of forms the app already holds complete
+//   bookmark → app  { processed, total, failed, skipped }      progress, once per form read
+//   bookmark → app  { files, codes, failedFiles, failedIndexes, failedReasons, skipped }
+//   app → bookmark  { retry: [indexes] }         optional; answered with the same shape plus retried
+// A form's code is formKey:refTable:refId from its showFillForm() link; it identifies the form in
+// e-Portfolio and does not change when the form is filled in later.
 async function sendEPortfolioForms(appUrl, pairingKey) {
     const forms = [];
     for (const link of document.querySelectorAll('.modal-body a')) {
@@ -1127,7 +1141,7 @@ async function sendEPortfolioForms(appUrl, pairingKey) {
         // The same form can be linked more than once (e.g. under two training stages); read it only once.
         if (forms.some(form => form.url.href === url.href)) continue;
         const name = link.innerText.trim().replace(/[\\/:*?"<>|]/g, '_') || '表單-' + (forms.length + 1);
-        forms.push({ url, name: name + '.html' });
+        forms.push({ url, name: name + '.html', code: [args[0], args[2], args[3]].join(':') });
     }
 
     const destination = new URL(appUrl);
@@ -1161,16 +1175,33 @@ async function sendEPortfolioForms(appUrl, pairingKey) {
         return;
     }
 
+    // The app answers with the forms it already holds complete; those are not read again.
+    // An app that does not answer (older version) gets every form after a while.
+    port.postMessage({ type: 'form-list', codes: forms.map(form => form.code) });
+    const skip = await new Promise(resolve => {
+        const timer = setTimeout(() => resolve([]), 120_000);
+        port.onmessage = ({ data }) => {
+            if (!Array.isArray(data?.skip)) return;
+            clearTimeout(timer);
+            resolve(data.skip);
+        };
+    });
+    if (receiver.closed) return;
+    const skipped = new Set(skip);
+    const toRead = forms.map((_, index) => index).filter(index => !skipped.has(forms[index].code));
+    const skippedCount = forms.length - toRead.length;
+
     // Reads the forms at the given positions. Progress includes the failures so far, and the
     // positions of failed forms are returned so the app can ask for just those again.
     async function readForms(indexes) {
         const files = [];
+        const codes = [];
         const failedFiles = [];
         const failedIndexes = [];
         const failedReasons = {};
         for (const [step, index] of indexes.entries()) {
             if (receiver.closed) return null;
-            port.postMessage({ processed: step, total: indexes.length, failed: failedIndexes.length });
+            port.postMessage({ processed: step, total: indexes.length, failed: failedIndexes.length, skipped: skippedCount });
             const { url, name } = forms[index];
             try {
                 const response = await fetch(url, { mode: 'same-origin', signal: AbortSignal.timeout(20_000) });
@@ -1182,6 +1213,7 @@ async function sendEPortfolioForms(appUrl, pairingKey) {
                     label.nextElementSibling?.tagName === 'DD');
                 if (!isAssessment) throw new Error('不是評量表（可能登入已過期）');
                 files.push(new File([html], name, { type: 'text/html' }));
+                codes.push(forms[index].code);
             } catch (error) {
                 failedFiles.push(name);
                 failedIndexes.push(index);
@@ -1191,12 +1223,12 @@ async function sendEPortfolioForms(appUrl, pairingKey) {
             }
             if (step < indexes.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
-        return { files, failedFiles, failedIndexes, failedReasons };
+        return { files, codes, failedFiles, failedIndexes, failedReasons };
     }
 
-    const first = await readForms(forms.map((_, index) => index));
+    const first = await readForms(toRead);
     if (!first) return;
-    port.postMessage(first);
+    port.postMessage({ ...first, skipped: skippedCount });
     // Keep listening: the app may ask to retry only the forms that failed.
     port.onmessage = async ({ data }) => {
         if (!Array.isArray(data?.retry)) return;
@@ -1207,9 +1239,17 @@ async function sendEPortfolioForms(appUrl, pairingKey) {
     };
 }
 
-/* Cross-tab hand-off: the bookmark always opens a new tab, but the user may already have loaded a
-   CSV in another tab of the app. Same-origin tabs talk over a BroadcastChannel; the new tab gives the
-   forms to the tab that holds data, where the relay rules fill in what is missing. */
+/* Cross-tab hand-off (v2.14) and skipping complete forms (v2.15).
+   The bookmark always opens a new tab, but the user may already have loaded a CSV in another tab of the
+   app. Same-origin tabs talk over a BroadcastChannel (other sites cannot join it); nothing is stored.
+     new tab → all   { type:'find-tabs' }                 who holds data?
+     data tab → new  { type:'tab-info', tabId, label }    label: student names and record count
+     new tab → one   { type:'known-codes', codes }        which of these forms do you hold complete?
+     data tab → new  { type:'known-codes-reply', skip }   the bookmark then does not read those
+     new tab → one   { type:'deliver', files, codes, … }  the forms read; merged by the relay rules
+     data tab → new  { type:'accepted' } then { type:'delivered', summary }
+   Messages addressed with `to` are ignored by every other tab. With no data tab, or one that stops
+   answering, the new tab imports the forms itself, as before v2.14. */
 const TAB_TRANSFER_CHANNEL = 'med-portfolio-transfer';
 
 function newTransferId() {
@@ -1219,7 +1259,9 @@ function newTransferId() {
 function isTransferPayload(data) {
     return Array.isArray(data?.files) && Array.isArray(data.failedFiles) &&
         data.files.every(file => file instanceof File && /\.html$/i.test(file.name)) &&
-        data.failedFiles.every(name => typeof name === 'string');
+        data.failedFiles.every(name => typeof name === 'string') &&
+        (data.codes === undefined || (Array.isArray(data.codes) && data.codes.length === data.files.length &&
+            data.codes.every(code => typeof code === 'string')));
 }
 
 // Adds the forms e-Portfolio could not deliver to the result of importing the ones it did.
@@ -1227,7 +1269,8 @@ function mergeTransferFailures(summary, data) {
     const reasons = data.failedReasons && typeof data.failedReasons === 'object' ? data.failedReasons : {};
     const failedReasons = { ...summary.failedReasons };
     data.failedFiles.forEach(name => { failedReasons[name] = typeof reasons[name] === 'string' ? reasons[name] : '讀取失敗'; });
-    return { ...summary, failedFiles: [...data.failedFiles, ...summary.failedFiles], failedReasons };
+    return { ...summary, failedFiles: [...data.failedFiles, ...summary.failedFiles], failedReasons,
+        skipped: Number.isSafeInteger(data.skipped) ? data.skipped : 0 };
 }
 
 function describeLoadedData() {
@@ -1243,11 +1286,19 @@ function listenForTabTransfers(channel, tabId) {
             channel.postMessage({ type: 'tab-info', request: data.request, tabId, label: describeLoadedData() });
             return;
         }
+        if (data?.type === 'known-codes' && data.to === tabId && typeof data.request === 'string' && Array.isArray(data.codes)) {
+            // 「全部重新讀取」 applies to one bookmark import, then switches itself off.
+            const rereadAll = document.getElementById('eportfolioRereadAll');
+            const skip = rereadAll?.checked ? [] : completeFormCodes(data.codes.filter(code => typeof code === 'string'));
+            if (rereadAll) rereadAll.checked = false;
+            channel.postMessage({ type: 'known-codes-reply', request: data.request, skip });
+            return;
+        }
         if (data?.type !== 'deliver' || data.to !== tabId || typeof data.request !== 'string' || !isTransferPayload(data)) return;
         channel.postMessage({ type: 'accepted', request: data.request });
         const status = document.getElementById('eportfolioTransferStatus');
         status.textContent = `已收到書籤分頁送來的 ${data.files.length} 張 e-Portfolio 表單，正在合併…`;
-        const summary = (data.files.length ? await queuePortfolioImport(() => data.files, null, { silent: true }) : null) ??
+        const summary = (data.files.length ? await queuePortfolioImport(() => data.files, null, { silent: true, codes: data.codes || [] }) : null) ??
             { added: 0, updated: 0, conflicts: 0, duplicates: 0, failedFiles: [], duplicateRecords: [], failedReasons: {} };
         const result = mergeTransferFailures(summary, data);
         status.textContent = result.failedFiles.length
@@ -1295,6 +1346,26 @@ function deliverToTab(channel, tabId, payload, acceptWait = 3000) {
         }
         channel.addEventListener('message', onMessage);
         channel.postMessage({ type: 'deliver', request, to: tabId, ...payload });
+    });
+}
+
+// Resolves with the codes of the forms the tab already holds complete, or null when it does not answer.
+function askKnownCodes(channel, tabId, codes, wait = 3000) {
+    const request = newTransferId();
+    return new Promise(resolve => {
+        const timer = setTimeout(() => finish(null), wait);
+        function finish(value) {
+            clearTimeout(timer);
+            channel.removeEventListener('message', onMessage);
+            resolve(value);
+        }
+        function onMessage({ data }) {
+            if (data?.type === 'known-codes-reply' && data.request === request && Array.isArray(data.skip)) {
+                finish(data.skip.filter(code => typeof code === 'string'));
+            }
+        }
+        channel.addEventListener('message', onMessage);
+        channel.postMessage({ type: 'known-codes', request, to: tabId, codes });
     });
 }
 
@@ -1368,34 +1439,58 @@ function initializeEPortfolioTransfer() {
     status.textContent = '已連線，等待 e-Portfolio 讀取表單…';
     let retrying = false;
     let target; // undefined: not decided yet; null: import in this tab; otherwise the tab that holds data
+    let listed = false; // bookmarks from v2.15 on list their forms first; older ones read everything
+    const decideTarget = async () => {
+        if (target !== undefined) return;
+        status.textContent = '正在尋找已匯入資料的分頁…';
+        target = tabChannel ? await chooseTransferTarget(await findDataTabs(tabChannel)) : null;
+    };
     port.onmessage = async ({ data }) => {
+        if (data?.type === 'form-list' && Array.isArray(data.codes)) {
+            listed = true;
+            clearTimeout(timer);
+            await decideTarget();
+            const codes = data.codes.filter(code => typeof code === 'string');
+            let skip = [];
+            if (target) {
+                const known = await askKnownCodes(tabChannel, target.tabId, codes);
+                if (known) skip = known;
+                else target = null; // the tab that held data no longer answers
+            }
+            timer = setTimeout(interrupted, 90_000);
+            status.textContent = skip.length
+                ? `「${target.label}」已有 ${skip.length} 張完整的表單，只讀取其餘 ${codes.length - skip.length} 張…`
+                : '正在讀取 e-Portfolio 表單…';
+            port.postMessage({ skip });
+            return;
+        }
         if (Number.isSafeInteger(data?.processed) && Number.isSafeInteger(data.total)) {
             clearTimeout(timer);
             timer = setTimeout(interrupted, 90_000);
             const failed = Number.isSafeInteger(data.failed) ? data.failed : 0;
-            status.textContent = `${retrying ? '正在重試失敗的表單' : '正在讀取 e-Portfolio 表單'} ${data.processed}／${data.total}，失敗 ${failed}`;
+            const skipped = Number.isSafeInteger(data.skipped) && data.skipped > 0 ? `，跳過已完整 ${data.skipped} 張` : '';
+            const old = listed || retrying ? '' : '（書籤是舊版，無法跳過已完整的表單，請重新拖曳書籤）';
+            status.textContent = `${retrying ? '正在重試失敗的表單' : '正在讀取 e-Portfolio 表單'} ${data.processed}／${data.total}，失敗 ${failed}${skipped}${old}`;
             return;
         }
         if (!isTransferPayload(data)) return;
 
         clearTimeout(timer);
-        if (target === undefined) {
-            status.textContent = '正在尋找已匯入資料的分頁…';
-            target = tabChannel ? await chooseTransferTarget(await findDataTabs(tabChannel)) : null;
-        }
+        await decideTarget();
+        const codes = Array.isArray(data.codes) ? data.codes : undefined;
         let result = null;
         let fellBack = false;
         if (target) {
             status.textContent = `正在送到「${target.label}」的分頁…`;
             result = await deliverToTab(tabChannel, target.tabId, {
-                files: data.files, failedFiles: data.failedFiles,
-                failedReasons: data.failedReasons, retried: Boolean(data.retried)
+                files: data.files, codes, failedFiles: data.failedFiles, failedReasons: data.failedReasons,
+                skipped: data.skipped, retried: Boolean(data.retried)
             });
             if (!result) { target = null; fellBack = true; }
         }
         const forwarded = Boolean(result);
         if (!result) {
-            const summary = (await queuePortfolioImport(() => data.files, null, { silent: true })) ??
+            const summary = (await queuePortfolioImport(() => data.files, null, { silent: true, codes: codes || [] })) ??
                 { added: 0, updated: 0, conflicts: 0, duplicates: 0, failedFiles: [], duplicateRecords: [], failedReasons: {} };
             result = mergeTransferFailures(summary, data);
         }
@@ -1492,7 +1587,7 @@ function exportPortfolioCSV() {
         '執行日期', '學員姓名', '教師/主持人', '類型', '科別', '表單標題', '總分',
         'OPA1', 'OPA1回饋', 'OPA2', 'OPA2回饋', 'OPA3', 'OPA3回饋',
         '表現良好項目', '建議加強項目', '學員回饋意見', '訓練別編號',
-        '儀器別', '各站成績', '操作項目', ...TARGET_MILESTONES, '訓練類別', OTHER_FIELDS_HEADER
+        '儀器別', '各站成績', '操作項目', ...TARGET_MILESTONES, '訓練類別', OTHER_FIELDS_HEADER, '表單代碼'
     ];
     const rows = historyData.map(item => [
         item.date, item.studentName, item.teacherName, item.type, item.trainingType, item.title, item.scoreRaw,
@@ -1500,7 +1595,7 @@ function exportPortfolioCSV() {
         item.opaScores?.[3], item.opaFeedbacks?.[3], item.feedbackGood, item.feedbackNeeds, item.studentFeedback,
         item.trainingType, item.instrumentType, item.stationDetails, item.skillName,
         ...TARGET_MILESTONES.map(label => item.milestoneLevels?.[label]),
-        item.trainingProgram, formatFormFields(item.formFields)
+        item.trainingProgram, formatFormFields(item.formFields), item.formCode
     ]);
     // Text starting with = + - @ (or tab/CR) would run as a formula in Excel; prefix it with '.
     const guard = text => (/^[=+\-@\t\r]/.test(text) && !/^[-+]?\d+(\.\d+)?$/.test(text) ? "'" + text : text);

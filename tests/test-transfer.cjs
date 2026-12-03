@@ -99,4 +99,79 @@ module.exports = (async () => {
     assert.equal(holder.run('received.length'), 0, 'non-file payloads are rejected');
 
     console.log('PASS: cross-tab transfer finds the data tab, merges there, reports failures and falls back');
+
+    // v2.15: forms already here and complete are not read again.
+    holder.run(`historyData.length = 0;
+        historyData.push(
+            {id:'d1',type:'DOPS',title:'DOPS-學後',studentName:'甲',scoreRaw:'80',studentFeedback:'已檢討',formFields:[],formCode:'k1:t:1'},
+            {id:'d2',type:'DOPS',title:'DOPS-學後',studentName:'甲',scoreRaw:'80',studentFeedback:'',formFields:[],formCode:'k1:t:2'},
+            {id:'c1',type:'案例數',title:'Case Log',studentName:'甲',scoreRaw:'',formFields:[],formCode:'k2:t:3'},
+            {id:'e1',type:'學期測驗',title:'2.5 學期測驗成績紀錄表',studentName:'甲',scoreRaw:'80',stationDetails:'站一:80; 站二:0',formFields:[],formCode:'k3:t:4'},
+            {id:'n1',type:'DOPS',title:'DOPS-學前',studentName:'甲',scoreRaw:'90',studentFeedback:'好',formFields:[]});`);
+    const known = await receiver.run(`askKnownCodes(channel, 'holder-tab', ['k1:t:1','k1:t:2','k2:t:3','k3:t:4','k9:t:9'])`);
+    assert.deepEqual([...known].sort(), ['k1:t:1','k2:t:3'],
+        'complete forms are skipped; missing feedback, unscored stations and unknown forms are read');
+    assert.equal(await receiver.run(`askKnownCodes(channel, 'closed-tab', ['k1:t:1'], 50)`), null);
+    holder.nodes.eportfolioRereadAll = { checked: true };
+    assert.equal((await receiver.run(`askKnownCodes(channel, 'holder-tab', ['k1:t:1'])`)).length, 0, '全部重新讀取 skips nothing');
+    assert.equal(holder.nodes.eportfolioRereadAll.checked, false, 'and applies to one import only');
+
+    // The code is not content: the same form with and without a code is one record, and a match adopts the code.
+    const plain = makeTab();
+    plain.run(`switchView=function(){}; updateFilterOptions=function(){}; renderRelayConflicts=function(){};`);
+    const headers = ['執行日期','學員姓名','教師/主持人','類型','科別','表單標題','總分','學員回饋意見','儀器別','表單代碼'];
+    const csv = rows => [headers, ...rows].map(row => row.map(v => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
+    const row = (feedback, code = '') => ['2026-11-23','甲','老師','DOPS','影像醫學科','DOPS-學後訓練-影像醫學科','70',feedback,'Mammo',code];
+    const load = (rows, codes) => { plain.context.files = [{ name: 'f.csv', async text() { return csv(rows); } }];
+        plain.context.codes = codes; return plain.run('handleFiles(files, { silent: true, codes: codes || [] })'); };
+    await load([row('')]);
+    assert.equal(plain.run('historyData[0].formCode'), undefined);
+    let summary = await load([row('')], ['k1:t:1']);
+    assert.equal(summary.duplicates, 1, 'a code alone does not make a new record');
+    assert.equal(plain.run('historyData.length'), 1);
+    assert.equal(plain.run('historyData[0].formCode'), 'k1:t:1', 'the matched record keeps the e-Portfolio code');
+    summary = await load([row('已檢討')], ['k1:t:1']);
+    assert.equal(summary.updated, 1);
+    assert.equal(plain.run('historyData[0].studentFeedback'), '已檢討');
+    assert.equal(plain.run('completeFormCodes(["k1:t:1"]).join()'), 'k1:t:1');
+    assert.equal(plain.run(`recordFromRow(${JSON.stringify(headers)}, ${JSON.stringify(row('', 'k5:t:7'))}).formCode`), 'k5:t:7',
+        'the code is read back from this tool\'s CSV');
+    assert.match(fs.readFileSync(path.join(__dirname, '..', 'import.js'), 'utf8'), /OTHER_FIELDS_HEADER, '表單代碼'/, 'and exported');
+    assert.equal(plain.run(`formatImportSummary({added:0,updated:0,conflicts:0,duplicates:0,failedFiles:[],skipped:160})`),
+        '本次無新增紀錄，160 張已完整的表單未重新讀取');
+
+    // The bookmark itself: lists its forms, waits for the skip list, then reads only the rest.
+    const page = vm.createContext({ console, URL, URLSearchParams, AbortSignal, setTimeout, clearTimeout, alert(message) { page.alerted = message; } });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'import.js'), 'utf8'), page, { filename: 'import.js' });
+    const link = (text, refId) => ({ innerText: text, getClientRects: () => [1],
+        getAttribute: name => name === 'onclick' ? `showFillForm('fk', 'x', 'ref', '${refId}')` : null });
+    const fetched = [];
+    const sent = [];
+    let listen;
+    const port = { postMessage(message) {
+        sent.push(message);
+        if (message.type === 'form-list') setImmediate(() => port.onmessage({ data: { skip: ['fk:ref:1'] } }));
+    } };
+    const receiverWindow = { closed: false };
+    Object.assign(page, {
+        location: { origin: 'https://ep.example', protocol: 'https:' },
+        document: { baseURI: 'https://ep.example/ep/list/page', querySelectorAll: () => [link('DOPS 一', '1'), link('DOPS 二', '2'), link('CbD 三', '3')] },
+        window: { open: () => receiverWindow, addEventListener: (type, listener) => { listen = listener; }, removeEventListener() {} },
+        fetch: async url => { fetched.push(new URL(url).searchParams.get('refId')); return { ok: true, text: async () => '<html></html>' }; },
+        DOMParser: class { parseFromString() { return { querySelectorAll: () => [{ textContent: '訓練類別', nextElementSibling: { tagName: 'DD' } }] }; } },
+        File: class { constructor(parts, name) { this.name = name; } }
+    });
+    const done = vm.runInContext(`sendEPortfolioForms('https://app.example/', 'key')`, page);
+    await new Promise(resolve => setImmediate(resolve));
+    listen({ source: receiverWindow, origin: 'https://app.example', data: { type: 'med-portfolio-ready', key: 'key' }, ports: [port] });
+    await done;
+    assert.equal(page.alerted, undefined);
+    assert.deepEqual([...sent[0].codes], ['fk:ref:1', 'fk:ref:2', 'fk:ref:3'], 'the bookmark lists every form by its e-Portfolio code');
+    assert.deepEqual(fetched, ['2', '3'], 'the skipped form is not fetched');
+    const final = sent[sent.length - 1];
+    assert.deepEqual([...final.codes], ['fk:ref:2', 'fk:ref:3'], 'each file carries its code');
+    assert.deepEqual([...final.files].map(file => file.name), ['DOPS 二.html', 'CbD 三.html']);
+    assert.equal(final.skipped, 1);
+
+    console.log('PASS: complete forms are skipped by code; codes survive matching, CSV and the bookmark');
 })();

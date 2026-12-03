@@ -93,10 +93,27 @@ function stableImportValue(value) {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
     if (Array.isArray(value)) return `[${value.map(stableImportValue).join(',')}]`;
     return `{${Object.keys(value)
-        .filter(key => key !== 'id' && key !== 'details')
+        .filter(key => key !== 'id' && key !== 'details' && key !== 'formCode')
         .sort()
         .map(key => `${JSON.stringify(key)}:${stableImportValue(value[key])}`)
         .join(',')}}`;
+}
+
+// formCode: where a form lives in e-Portfolio (formKey:refTable:refId). The bookmark skips forms that
+// are already here and complete. A record without one keeps it once a bookmark import matches it.
+function adoptFormCode(target, incoming) {
+    if (incoming?.formCode && !target.formCode) target.formCode = incoming.formCode;
+}
+
+function isRecordComplete(record) {
+    return isCumulativeRecord(record) ? unscoredReasons(record).length === 0 : !isPendingRecord(record);
+}
+
+// The codes among the given ones whose forms are all here and complete, so the bookmark need not read them.
+function completeFormCodes(codes) {
+    const wanted = new Set(codes);
+    const byCode = groupBy(historyData.filter(record => wanted.has(record.formCode)), record => record.formCode);
+    return Object.entries(byCode).filter(([, records]) => records.every(isRecordComplete)).map(([code]) => code);
 }
 
 function getRecordContentKey(record) {
@@ -137,6 +154,7 @@ function formatImportSummary(summary) {
     if (summary.updated > 0) parts.push(`已更新 ${summary.updated} 筆`);
     if (summary.conflicts > 0) parts.push(`${summary.conflicts} 筆差異待選擇`);
     if (summary.duplicates > 0) parts.push(`略過 ${summary.duplicates} 筆相同或未增加內容的紀錄`);
+    if (summary.skipped > 0) parts.push(`${summary.skipped} 張已完整的表單未重新讀取`);
     if (summary.failedFiles.length) {
         parts.push(`${summary.failedFiles.length} 個檔案匯入失敗（${summary.failedFiles.join('、')}）`);
     }
@@ -285,6 +303,7 @@ function applyRelayConflict(id, action, choices = null) {
             if (choice === 'incoming') changes.push(field);
         });
         if (changes.length) { Object.assign(target,applyRelayChanges(target,changes)); updated = 1; }
+        adoptFormCode(target, conflict.incoming);
     } else if (action === 'separate') {
         const record = {...conflict.incoming,id:createImportedRecordId()};
         historyData.push(record);
@@ -1627,7 +1646,8 @@ folderImportInput?.addEventListener('cancel', () => { folderImportInput.dataset.
 initializeEPortfolioTransfer();
 
 // silent: the caller shows the result itself (the e-Portfolio import adds its own failures and retry).
-async function handleFiles(files, { silent = false } = {}) {
+// codes: the e-Portfolio form code of each file, in the same order, when the bookmark read them.
+async function handleFiles(files, { silent = false, codes = [] } = {}) {
     if (!files || files.length === 0) return;
     const summary = { added: 0, updated: 0, conflicts: 0, duplicates: 0, failedFiles: [], duplicateRecords: [], failedReasons: {} };
     const usedIds = new Set(historyData.map(item => item && item.id).filter(id => id !== undefined && id !== null));
@@ -1636,7 +1656,7 @@ async function handleFiles(files, { silent = false } = {}) {
     clearImportStatus();
 
     try {
-        for (const file of Array.from(files)) {
+        for (const [fileIndex, file] of Array.from(files).entries()) {
             const fileName = file && file.name ? file.name : '未命名檔案';
             try {
                 if (!file || typeof file.text !== 'function' || !PORTFOLIO_FILE_EXTENSION.test(fileName)) {
@@ -1644,6 +1664,8 @@ async function handleFiles(files, { silent = false } = {}) {
                 }
 
                 const records = recordsFromImportResult(readPortfolioFile(await file.text(), fileName));
+                const formCode = typeof codes[fileIndex] === 'string' ? codes[fileIndex] : '';
+                if (formCode) records.forEach(record => { record.formCode = formCode; });
                 // Match against the records present before this file. Repeated identities inside one
                 // source file are not silently collapsed into the first row in that same file.
                 const existing = [...historyData];
@@ -1653,7 +1675,11 @@ async function handleFiles(files, { silent = false } = {}) {
                     const contentKey = getRecordContentKey(record);
                     const candidates = findRelayCandidates(existing, record);
                     const sameContent = candidates.some(candidate => getRelayContentKey(candidate) === getRelayContentKey(record));
-                    if (historyData.some(item => getRecordContentKey(item) === contentKey) || sameContent) {
+                    const sameRecord = historyData.find(item => getRecordContentKey(item) === contentKey) ||
+                        candidates.find(candidate => getRecordContentKey(candidate) === contentKey) ||
+                        (sameContent ? candidates.find(candidate => getRelayContentKey(candidate) === getRelayContentKey(record)) : null);
+                    if (sameRecord) {
+                        adoptFormCode(sameRecord, record);
                         summary.duplicates += 1;
                         summary.duplicateRecords.push({ title: record.title, date: record.date, type: record.type });
                         return;
@@ -1677,8 +1703,12 @@ async function handleFiles(files, { silent = false } = {}) {
                             summary.conflicts += 1;
                         } else if (comparison.fills.length) {
                             Object.assign(candidates[0],applyRelayChanges(candidates[0],comparison.fills));
+                            adoptFormCode(candidates[0], record);
                             summary.updated += 1;
-                        } else summary.duplicates += 1;
+                        } else {
+                            adoptFormCode(candidates[0], record);
+                            summary.duplicates += 1;
+                        }
                         return;
                     }
 
