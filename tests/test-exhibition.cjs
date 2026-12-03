@@ -24,7 +24,7 @@ const configs = [];
 const alerts = [];
 function Chart(_ctx, config) { configs.push(config); this.destroy = () => {}; }
 const context = vm.createContext({ document, console, window: {}, setTimeout, clearTimeout, alert: message => alerts.push(message), Chart });
-for (const file of ['import.js', 'app.js']) {
+for (const file of ['import.js', 'relay.js', 'app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
 }
 const run = code => vm.runInContext(code, context);

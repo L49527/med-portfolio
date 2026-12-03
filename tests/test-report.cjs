@@ -6,7 +6,7 @@ const nodes = {};
 const makeNode = () => ({ innerHTML: '', children: [], dataset: {}, classList: { add() {}, remove() {} }, addEventListener() {}, querySelectorAll() { return this.children; }, appendChild(node) { this.children.push(node); } });
 const document = { getElementById(id) { return nodes[id] ||= makeNode(); }, createElement: makeNode, querySelectorAll() { return []; } };
 const context = vm.createContext({ document, console, window: {}, setTimeout, alert() {} });
-for (const file of ['import.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
+for (const file of ['import.js', 'relay.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
 vm.runInContext(`
 const samples = [
  {id:'a',type:'實習總評量表',title:'總評量',date:'2024-07-01',studentName:'甲',scoreRaw:'85',studentFeedback:'原文'},
@@ -90,27 +90,28 @@ assert.equal(vm.runInContext("recordScoreHtml({type:'單站評量',title:'全人
 assert.match(vm.runInContext("recordScoreHtml({type:'單站評量',title:'2.1醫學影像技術學_學生臨床實習項目及實習成效評量(2.1.6 磁振造影與品保)',scoreRaw:'0'})", context), /未評/);
 console.log('PASS: scoreless forms are not marked 未評');
 
-// 只看未評: which records count as unscored, and the filter only narrows cards and tables.
+// 只看未完成: cumulative forms are excluded; a fully completed skill includes student feedback.
 vm.runInContext(`
 historyData = [
   {id:'u1',type:'單站評量',title:'2.1.6 磁振造影與品保',scoreRaw:'0',studentName:'甲'},
   {id:'u2',type:'實習總評量表',title:'2.5 學期測驗',scoreRaw:'82.2',stationDetails:'討論(1):84.3; 筆試:0',studentName:'甲'},
   {id:'u3',type:'單站評量',title:'案例數Case Log_UGY磁振造影檢查',scoreRaw:'',studentName:'甲'},
   {id:'u4',type:'EPA',title:'EPA5-放射治療計畫',opaScores:{1:'1',2:'',3:''},studentName:'甲'},
-  {id:'u5',type:'DOPS',title:'DOPS-學後',scoreRaw:'82',studentName:'甲'},
+  {id:'u5',type:'DOPS',title:'DOPS-學後',scoreRaw:'82',studentFeedback:'已檢討操作流程',studentName:'甲'},
   {id:'u6',type:'EPA',title:'EPA2-一般診斷',opaScores:{1:'',2:'',3:''},studentName:'甲'}
 ];
 pendingOnly = true;
 `, context);
 assert.equal(vm.runInContext("pendingReasons(historyData[0]).join()", context), '總分未評');
-assert.equal(vm.runInContext("pendingReasons(historyData[1]).join()", context), '1/2 站未評');
-assert.equal(vm.runInContext("historyData.filter(isPendingRecord).map(r => r.id).join()", context), 'u1,u2,u6');
+assert.equal(vm.runInContext("pendingReasons(historyData[1]).join()", context), '');
+assert.equal(vm.runInContext("unscoredReasons(historyData[1]).join()", context), '1/2 站未評');
+assert.equal(vm.runInContext("historyData.filter(isPendingRecord).map(r => r.id).join()", context), 'u1,u6');
 vm.runInContext("currentViewMode = () => 'card'", context);
-assert.equal(vm.runInContext("getFilteredData().length", context), 3);
+assert.equal(vm.runInContext("getFilteredData().length", context), 2);
 vm.runInContext("currentViewMode = () => 'chart'", context);
-assert.equal(vm.runInContext("getFilteredData().length", context), 6, 'the report ignores 只看未評');
+assert.equal(vm.runInContext("getFilteredData().length", context), 6, 'the report ignores 只看未完成');
 vm.runInContext("pendingOnly = false; historyData = []", context);
-console.log('PASS: 只看未評 picks unscored totals, stations and EPA, not blank OPA 2/3 or case logs');
+console.log('PASS: 只看未完成 excludes cumulative forms, blank OPA 2/3 and case logs');
 
 // PGY interdisciplinary learning record has no score.
 vm.runInContext("pendingOnly = false", context);
