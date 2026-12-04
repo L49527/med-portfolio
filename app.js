@@ -6,7 +6,7 @@ let currentInstrumentFilter = 'all';
 let currentStudentFilter = 'all';
 let pendingOnly = false; // 只看未完成
 // Report parts the user chose to show and print; the cover page is always included.
-const REPORT_SECTIONS = ['overview', 'charts', 'feedback', 'counseling', 'records'];
+const REPORT_SECTIONS = ['overview', 'growth', 'charts', 'feedback', 'counseling', 'records'];
 let reportSections = new Set(REPORT_SECTIONS);
 let sortDirection = 'asc';
 let charts = {};
@@ -545,20 +545,22 @@ function switchView(mode) {
     const hCont = document.getElementById('historyContainer');
     const cCont = document.getElementById('compareContainer');
     const chartCont = document.getElementById('chartContainer');
+    const qaCont = document.getElementById('qaContainer');
     if (!hCont || !cCont || !chartCont) return;
 
-    hCont.classList.add('hidden'); cCont.classList.add('hidden'); chartCont.classList.add('hidden');
+    hCont.classList.add('hidden'); cCont.classList.add('hidden'); chartCont.classList.add('hidden'); qaCont?.classList.add('hidden');
     // The report is always in date order, so sorting only applies to the other two views.
     const sortButton = document.getElementById('sortButton');
-    if (sortButton) sortButton.hidden = mode === 'chart';
+    if (sortButton) sortButton.hidden = mode === 'chart' || mode === 'qa';
     if (mode !== 'chart') togglePresentationMode(false);
     updatePendingButton(mode);
-    const btns = { card: 'cardModeBtn', compare: 'compareModeBtn', chart: 'chartModeBtn' };
+    const btns = { card: 'cardModeBtn', compare: 'compareModeBtn', chart: 'chartModeBtn', qa: 'qaModeBtn' };
     Object.values(btns).forEach(id => { if (document.getElementById(id)) document.getElementById(id).classList.remove('mode-active'); });
 
     if (mode === 'card') { hCont.classList.remove('hidden'); document.getElementById('cardModeBtn').classList.add('mode-active'); renderCards(); }
     else if (mode === 'compare') { cCont.classList.remove('hidden'); document.getElementById('compareModeBtn').classList.add('mode-active'); generateCompareTables(); }
     else if (mode === 'chart') { chartCont.classList.remove('hidden'); document.getElementById('chartModeBtn').classList.add('mode-active'); setTimeout(() => { generateExhibitionDashboard(); }, 100); }
+    else if (mode === 'qa' && qaCont) { qaCont.classList.remove('hidden'); document.getElementById('qaModeBtn')?.classList.add('mode-active'); renderQaView(); }
 }
 
 /* --- Common Functions --- */
@@ -666,6 +668,7 @@ function generateExhibitionDashboard({ refreshSelector = true, reportRecords } =
         // 依日期從舊到新排序，「第 N 次」才會和評量順序一致
         const sData = [...studentGroups[sName]].sort(byDate);
         if (reportSections.has('overview')) createOverviewPage(sName, sData);
+        if (reportSections.has('growth')) createGrowthOverviewPage(sName, sData);
         if (reportSections.has('charts')) renderDepartmentCharts(sName, sData);
         if (reportSections.has('feedback')) createFeedbackTrackingPage(sName, sData);
         sData.filter(record => !CHART_TYPES.has(record.type))
@@ -974,11 +977,11 @@ function renderAllSurveyOverview(records) {
 }
 
 /* Overview and feedback pages */
-function createReportPage(className, html) {
+function createReportPage(className, html, gridId = 'chartGrid') {
     const card = document.createElement('section');
     card.className = `chart-card record-summary report-page ${className}`;
     card.innerHTML = html;
-    document.getElementById('chartGrid').appendChild(card);
+    document.getElementById(gridId).appendChild(card);
     return card;
 }
 
@@ -1057,6 +1060,423 @@ function createOverviewPage(studentName, records) {
                 <td>${row.first === null ? pendingBadge() : esc(row.first)}</td>${[row.last, row.change]
                 .map(value => `<td>${esc(value)}</td>`).join('')}</tr>`).join('')}</tbody>
         </table></div></div>`);
+}
+
+function growthLevel(value) {
+    return value === null || value === undefined ? '—' : `L${formatNumber(value)}`;
+}
+
+function growthOpa(value) {
+    if (value === null || value === undefined) return '—';
+    return formatOpa(value);
+}
+
+function growthRange(first, last, formatter) {
+    return `${formatter(first)} → ${formatter(last)}`;
+}
+
+function growthDelta(first, last, prefix = 'Δ ') {
+    if (first === null || first === undefined || last === null || last === undefined) return '';
+    const diff = Math.round((last - first) * 10) / 10;
+    return `${prefix}${diff > 0 ? '+' : ''}${formatNumber(diff)}`;
+}
+
+function growthMilestoneHtml(milestone) {
+    if (!milestone.first || !milestone.last) return '—';
+    const overallFirst = averageOrNull(milestone.first.levels);
+    const overallLast = averageOrNull(milestone.last.levels);
+    const lines = [`<div>平均 ${growthRange(overallFirst, overallLast, growthLevel)}（${growthDelta(overallFirst, overallLast) || '—'}）</div>`];
+    if (milestone.metCount !== null && milestone.metCount !== undefined && milestone.itemCount) {
+        lines.push(`<div>最近一次達標 ${milestone.metCount}/${milestone.itemCount} 項（目標 L${formatNumber(milestone.target)}）</div>`);
+    }
+    if (milestone.count > 1) {
+        const core = milestone.first.core.map((value, index) => `${escapeAssessmentText(CORE_COMPETENCIES[index])} ${growthDelta(value, milestone.last.core[index], '') || '—'}`).join(' · ');
+        lines.push(`<small class="growth-core-values">核心能力 Δ：${core}</small>`);
+    }
+    return lines.join('');
+}
+
+function growthEpaHtml(epa) {
+    if (!epa.count) return '—';
+    return epa.opa.map((item, index) => `<div>OPA${index + 1}：${item.count ? growthRange(item.first, item.last, growthOpa) : '未評'}</div>`).join('');
+}
+
+function growthCrossedHtml(epa) {
+    if (!epa.count) return '—';
+    return epa.opa.map((item, index) => `<div>OPA${index + 1}：${!item.count ? '未評' : item.startedAbove
+        ? '起點已在 3a 以上'
+        : item.crossedAt
+            ? `第 ${item.crossedAt.index} 次（${escapeAssessmentText(item.crossedAt.date)}）`
+            : '尚未跨過'}</div>`).join('');
+}
+
+function growthStatusClass(status) {
+    return {
+        '持續達標': 'growth-status-success',
+        '剛達標': 'growth-status-reached',
+        '進步中未達標': 'growth-status-progress',
+        '持平或下降': 'growth-status-plateau',
+        '資料不足': 'growth-status-insufficient',
+        '進步': 'growth-status-progress',
+        '下降': 'growth-status-plateau',
+        '持平': 'growth-status-plateau'
+    }[status] || 'growth-status-insufficient';
+}
+
+function growthJudgmentHtml(row) {
+    const statuses = [`Milestone：${row.milestone.status}`];
+    if (row.epa.count) row.epa.opa.forEach((item, index) => { if (item.count) statuses.push(`OPA${index + 1}：${item.status}`); });
+    return statuses.map(status => {
+        const label = status.split('：')[1];
+        return `<span class="growth-status ${growthStatusClass(label)}">${escapeAssessmentText(status)}</span>`;
+    }).join('');
+}
+
+function growthFlagsHtml(row) {
+    const flags = [];
+    if (row.flags.teacherChange.changed) flags.push('<span class="growth-tag">換教師</span>');
+    // Only Milestone is checked: EPA OPA1–3 are different stages, so one level for all three is ordinary.
+    const uniformDates = row.flags.uniformScore.milestone;
+    if (uniformDates.length) flags.push(`<span class="growth-tag" title="${escapeAssessmentText(uniformDates.join('、'))}">全項同分：Milestone ${uniformDates.length} 張</span>`);
+    if (row.flags.plateauNotes.length) {
+        const notes = row.flags.plateauNotes.map(note => `<p>${escapeAssessmentText(note)}</p>`).join('');
+        flags.push(`<details class="growth-plateau"><summary class="growth-tag">持平：見 DOPS 建議</summary><div class="growth-plateau-notes">${notes}</div></details>`);
+    }
+    return flags.length ? flags.join(' ') : '—';
+}
+
+/* Growth charts: one column per station in rotation order; inside a column the attempts run from
+ * light (first) to dark (latest), so a rise or a plateau is visible without reading numbers. */
+const GROWTH_STATUS_COLORS = {
+    '持續達標': ['#d1fae5', '#065f46'], '剛達標': ['#cffafe', '#155e75'], '進步中未達標': ['#fef3c7', '#92400e'],
+    '持平或下降': ['#fee2e2', '#991b1b'], '資料不足': ['#e2e8f0', '#475569'], '進步': ['#fef3c7', '#92400e'],
+    '下降': ['#fee2e2', '#991b1b'], '持平': ['#fee2e2', '#991b1b']
+};
+const GROWTH_STATUS_SHORT = { '持續達標': '持續達標', '剛達標': '剛達標', '進步中未達標': '進步中', '持平或下降': '持平/下降', '資料不足': '資料不足', '進步': '進步', '下降': '下降', '持平': '持平' };
+
+// The diagnostic EPAs split one examination into three stages, each rated on its own scale.
+const OPA_STAGE_NAMES = { 1: '檢查前準備', 2: '執行檢查', 3: '檢查後處置' };
+
+function growthBadge(parts, x, yTop, status, prefix = '') {
+    const [bg, fg] = GROWTH_STATUS_COLORS[status] || GROWTH_STATUS_COLORS['資料不足'];
+    const label = `${prefix}${GROWTH_STATUS_SHORT[status] || status}`;
+    const w = label.replace(/[A-Za-z0-9 ]/g, '').length * 12 + label.replace(/[^A-Za-z0-9 ]/g, '').length * 7 + 12;
+    parts.push(`<rect x="${x - w / 2}" y="${yTop}" width="${w}" height="18" rx="4" fill="${bg}"/>`);
+    parts.push(`<text x="${x}" y="${yTop + 13}" text-anchor="middle" class="growth-svg-status" fill="${fg}">${escapeAssessmentText(label)}</text>`);
+}
+
+/* Milestone: one line per station (the 12-item average). EPA: three lanes per station, one per OPA
+ * stage, so a stage is only ever compared with itself. Inside a lane the attempts run from light
+ * (first) to dark (latest). */
+function growthChartSvg(rows, kind) {
+    const esc = escapeAssessmentText;
+    const isEpa = kind === 'epa';
+    const W = 960, H = isEpa ? 360 : 330, left = 64, right = 58, top = 22, bottom = isEpa ? 116 : 86;
+    const plotW = W - left - right, plotH = H - top - bottom;
+    const [min, max] = isEpa ? [0.5, 8.5] : [0.5, 5.5];
+    const y = value => top + plotH - (value - min) / (max - min) * plotH;
+    const ticks = isEpa ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4, 5];
+    const tickLabel = value => (isEpa ? formatOpa(value) : `L${value}`);
+    const target = isEpa ? 7 : 4;
+    const parts = [];
+    if (isEpa) {
+        // Below 3a the trainee still needs a teacher at their side.
+        parts.push(`<rect x="${left}" y="${y(3.5)}" width="${plotW}" height="${y(min) - y(3.5)}" fill="#fee2e2" opacity="0.55"/>`);
+        parts.push(`<text x="${left + 6}" y="${y(min) - 6}" class="growth-svg-zone">需直接監督（2b 以下）</text>`);
+    }
+    ticks.forEach(value => {
+        parts.push(`<line x1="${left}" x2="${W - right}" y1="${y(value)}" y2="${y(value)}" stroke="#e2e8f0"/>`);
+        parts.push(`<text x="${left - 8}" y="${y(value) + 4}" text-anchor="end" class="growth-svg-tick">${tickLabel(value)}</text>`);
+    });
+    parts.push(`<line x1="${left}" x2="${W - right}" y1="${y(target)}" y2="${y(target)}" stroke="${LATEST_BORDER}" stroke-dasharray="6 4" stroke-width="1.5"/>`);
+    // The target label sits in the right margin so it never covers a station's latest point.
+    parts.push(`<text x="${W - right + 6}" y="${y(target) - 2}" class="growth-svg-target">目標</text>`);
+    parts.push(`<text x="${W - right + 6}" y="${y(target) + 12}" class="growth-svg-target">${tickLabel(target)}</text>`);
+
+    const cw = plotW / rows.length;
+    rows.forEach((row, column) => {
+        const x0 = left + cw * column;
+        const centre = x0 + cw / 2;
+        if (column > 0) parts.push(`<line x1="${x0}" x2="${x0}" y1="${top}" y2="${top + plotH}" stroke="#cbd5e1"/>`);
+        // A blank or N/A OPA (short rotations rate OPA1 only) is left out of its lane, not drawn as low.
+        const lanes = isEpa
+            ? [0, 1, 2].map(index => ({
+                name: `OPA${index + 1}`,
+                color: SERIES_COLORS[index],
+                status: row.epa.opa[index]?.status,
+                points: row.epa.series.map(item => ({ date: item.date, teacher: item.teacher, value: item.values[index] }))
+                    .filter(item => item.value !== null && item.value !== undefined && item.value > 0)
+            }))
+            : [{ name: '', color: '#94a3b8', status: row.milestone.status,
+                points: row.milestone.series.filter(item => item.value !== null && item.value !== undefined) }];
+        if (isEpa && !row.epa.count) {
+            parts.push(`<text x="${centre}" y="${top + plotH / 2}" text-anchor="middle" class="growth-svg-empty">無 EPA</text>`);
+            parts.push(`<text x="${centre}" y="${top + plotH + 34}" text-anchor="middle" class="growth-svg-station">${esc(row.station)}</text>`);
+            return;
+        }
+        const lw = cw / lanes.length;
+        let changeLabelled = false;
+        lanes.forEach((lane, laneIndex) => {
+            const lx0 = x0 + lw * laneIndex;
+            const lc = lx0 + lw / 2;
+            const { points } = lane;
+            if (isEpa) {
+                if (laneIndex > 0) parts.push(`<line x1="${lx0}" x2="${lx0}" y1="${top + plotH * 0.08}" y2="${top + plotH}" stroke="#eef2f7"/>`);
+                parts.push(`<text x="${lc}" y="${top + plotH + 14}" text-anchor="middle" class="growth-svg-lane" fill="${lane.color}">${lane.name}</text>`);
+            }
+            if (!points.length) {
+                parts.push(`<text x="${lc}" y="${top + plotH / 2}" text-anchor="middle" class="growth-svg-empty">${isEpa ? '未評' : '無 Milestone'}</text>`);
+                return;
+            }
+            const span = lw * 0.7;
+            const px = index => (points.length === 1 ? lc : lx0 + lw * 0.15 + span * index / (points.length - 1));
+            const path = points.map((item, index) => `${index ? 'L' : 'M'}${px(index).toFixed(1)},${y(item.value).toFixed(1)}`).join(' ');
+            parts.push(`<path d="${path}" fill="none" stroke="${lane.color}" stroke-opacity="${isEpa ? 0.75 : 1}" stroke-width="2"/>`);
+            points.forEach((item, index) => {
+                // A teacher change between two attempts is marked where it happens.
+                if (index > 0 && item.teacher !== points[index - 1].teacher) {
+                    const xm = (px(index) + px(index - 1)) / 2;
+                    parts.push(`<line x1="${xm}" x2="${xm}" y1="${top + 4}" y2="${top + plotH}" stroke="#b45309" stroke-dasharray="3 3"/>`);
+                    if (!changeLabelled) parts.push(`<text x="${xm}" y="${top + 12}" text-anchor="middle" class="growth-svg-change">換教師</text>`);
+                    changeLabelled = true;
+                }
+            });
+            points.forEach((item, index) => {
+                const latest = index === points.length - 1;
+                const label = isEpa ? formatOpa(item.value) : `L${formatNumber(item.value)}`;
+                const title = isEpa ? `${item.date} ${item.teacher}：${lane.name} ${OPA_STAGE_NAMES[laneIndex + 1]} ${label}` : `${item.date} ${item.teacher}：${label}`;
+                parts.push(`<circle cx="${px(index)}" cy="${y(item.value)}" r="${latest ? (isEpa ? 6 : 7) : (isEpa ? 4.5 : 5.5)}" fill="${attemptColor(index, points.length)}" stroke="${latest ? LATEST_BORDER : '#fff'}" stroke-width="${latest ? 2 : 1.5}"><title>${esc(title)}</title></circle>`);
+                // Three lanes leave room for the latest value only; the first shows on hover.
+                if ((index === 0 && !isEpa) || latest) {
+                    parts.push(`<text x="${px(index)}" y="${y(item.value) - 10}" text-anchor="middle" class="${latest ? 'growth-svg-value-latest' : 'growth-svg-value'}">${esc(label)}</text>`);
+                }
+            });
+        });
+        const stationY = top + plotH + (isEpa ? 34 : 22);
+        parts.push(`<text x="${centre}" y="${stationY}" text-anchor="middle" class="growth-svg-station">${esc(row.station)}</text>`);
+        if (isEpa) {
+            lanes.forEach((lane, index) => {
+                if (lane.points.length) growthBadge(parts, centre, stationY + 8 + index * 21, lane.status, `${lane.name} `);
+            });
+        } else if (lanes[0].points.length && lanes[0].status) {
+            growthBadge(parts, centre, top + plotH + 32, lanes[0].status);
+            const uniform = row.flags.uniformScore.milestone.length;
+            if (uniform) parts.push(`<text x="${centre}" y="${top + plotH + 70}" text-anchor="middle" class="growth-svg-flag">全項同分 ${uniform} 張</text>`);
+        }
+    });
+    const title = isEpa ? 'EPA 信賴等級（OPA1 檢查前準備、OPA2 執行檢查、OPA3 檢查後處置，各自比較）' : 'Milestone 平均等級（12 項平均）';
+    return `<figure class="growth-chart"><figcaption>${title}</figcaption>
+        <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}，各站由第 1 次到最近一次" class="growth-svg">${parts.join('')}</svg></figure>`;
+}
+
+function createGrowthOverviewPage(studentName, records) {
+    if (typeof computeStationGrowth !== 'function') return;
+    const rows = computeStationGrowth(records);
+    if (!rows.length) return;
+    const esc = escapeAssessmentText;
+    createReportPage('report-growth', `<div class="record-summary-inner">
+        <h3 class="adaptive-title">【${esc(studentName)}】成長總覽</h3>
+        <p class="report-page-lead">每一欄是一站，依輪訓順序排列；點由淺到深是該站第 1 次到最近一次評量，加框的是最近一次。虛線為目標，橘色虛線為換教師的位置。</p>
+        <div class="growth-legend" aria-hidden="true"><span class="growth-legend-dots">${[0, 1, 2, 3].map(index => `<i style="background:${attemptColor(index, 4)}"></i>`).join('')}</span>第 1 次 → 最近一次
+            <span class="growth-legend-zone"></span>需直接監督（2b 以下）
+            ${[1, 2, 3].map(index => `<span class="growth-legend-lane"><i style="background:${SERIES_COLORS[index - 1]}"></i>OPA${index} ${OPA_STAGE_NAMES[index]}</span>`).join('')}</div>
+        ${growthChartSvg(rows, 'epa')}
+        ${growthChartSvg(rows, 'milestone')}
+        <details class="growth-details"><summary>詳細數據（OPA1–3 分項、核心能力、教師、DOPS 建議）</summary>
+        <p class="growth-note">只列出有 Milestone 或 EPA 的站；期間與教師依直接觀察評量（Milestone、EPA、DOPS、Mini-CEX、CbD）計算。</p>
+        <div class="report-table-wrap growth-table-wrap"><table class="report-table growth-table">
+            <thead><tr><th>站別</th><th>期間</th><th>教師</th><th>Milestone 起→終<br><small>核心能力 5 項</small></th><th>EPA OPA1–3 起→終</th><th>跨 3a 的時間</th><th>判讀</th><th>標記</th></tr></thead>
+            <tbody>${rows.map(row => `<tr>
+                <th scope="row">${esc(row.station)}</th>
+                <td>${esc(row.from)}<br>至 ${esc(row.to)}</td>
+                <td>${row.teachers.map(esc).join('<br>')}</td>
+                <td>${growthMilestoneHtml(row.milestone)}</td>
+                <td>${growthEpaHtml(row.epa)}</td>
+                <td>${growthCrossedHtml(row.epa)}</td>
+                <td class="growth-judgment">${growthJudgmentHtml(row)}</td>
+                <td>${growthFlagsHtml(row)}</td>
+            </tr>`).join('')}</tbody>
+        </table></div></details>
+        <p class="growth-note">EPA 的 OPA1–3 是同一項檢查的三個階段，各自評定、各自與目標比較，不取最低或合併；未評的 OPA 不計入。Milestone 每站重新起算，只比較同站內的變化；Milestone 與 EPA 等級意義不同，不合併計分。</p>
+    </div>`);
+}
+
+/* 教學品質檢查: its own view, kept out of the accreditation report and its print. Its button appears
+ * only in 後台模式 (匯入資料 menu, or ?qa / #qa in the address). That keeps it out of sight on a shared
+ * screen; it is not access control — anyone holding the data files can see everything. The mode is
+ * not saved, so a reload always starts with it off. */
+let backstageMode = false;
+function qaRequested() {
+    if (typeof location === 'undefined') return false;
+    return /(?:^|[?&#])qa(?:[=&]|$)/i.test(`${location.search || ''}${location.hash || ''}`);
+}
+
+function setBackstageMode(on) {
+    const wasOn = backstageMode;
+    backstageMode = Boolean(on);
+    if (typeof document === 'undefined') return;
+    const button = document.getElementById('qaModeBtn');
+    if (button) button.hidden = !backstageMode;
+    const toggle = document.getElementById('backstageToggle');
+    if (toggle) {
+        toggle.classList[backstageMode ? 'add' : 'remove']('is-active');
+        toggle.setAttribute?.('aria-pressed', String(backstageMode));
+        const label = document.getElementById('backstageLabel');
+        if (label) label.textContent = backstageMode ? '關閉後台模式' : '開啟後台模式';
+        const hint = document.getElementById('backstageHint');
+        if (hint) hint.textContent = backstageMode ? '隱藏「教學品質檢查」，回到評鑑報告' : '顯示「教學品質檢查」；重新整理頁面後自動關閉';
+    }
+    // Leaving the mode while looking at the checks returns to the report.
+    if (wasOn && !backstageMode && currentViewMode() === 'qa') switchView('chart');
+}
+
+function toggleBackstageMode() {
+    setBackstageMode(!backstageMode);
+    closeImportMenu();
+    if (backstageMode) switchView('qa');
+}
+
+function revealQaButton() {
+    setBackstageMode(qaRequested());
+}
+
+// 教師 A, B, … in order of first appearance, for showing the pattern to outsiders without names.
+// Names are shown by default: the view exists so the department can follow up with each teacher.
+function anonymiseTeachers(records) {
+    const aliases = new Map();
+    const letter = index => (index < 26 ? '' : String.fromCharCode(65 + Math.floor(index / 26) - 1)) + String.fromCharCode(65 + index % 26);
+    [...records].sort(byDate).forEach(record => {
+        const name = String(record.teacherName || '').trim();
+        if (name && name !== '未註明' && !aliases.has(name)) aliases.set(name, `教師 ${letter(aliases.size)}`);
+    });
+    return records.map(record => aliases.has(String(record.teacherName || '').trim())
+        ? { ...record, teacherName: aliases.get(String(record.teacherName).trim()) } : record);
+}
+
+function renderQaView() {
+    const grid = document.getElementById('qaGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    // Student and training filters choose who is checked; each trainee is then checked on all records.
+    const names = [...new Set(getFilteredData().map(record => record.studentName).filter(Boolean))].sort();
+    if (!names.length) {
+        grid.innerHTML = `<p class="record-empty">${historyData.length ? '沒有符合目前篩選條件的學員' : '請先匯入資料'}</p>`;
+        return;
+    }
+    const anonymise = document.getElementById('qaAnonymize')?.checked === true;
+    const source = anonymise ? anonymiseTeachers(historyData) : historyData;
+    const chosen = source.filter(record => names.includes(record.studentName));
+    names.forEach(name => createConsistencyPage(name, chosen.filter(record => record.studentName === name)));
+    if (names.length > 1) createTeacherComparisonPage(chosen);
+}
+
+revealQaButton();
+
+/* Consistency checks: findings are prompts for a second look, never verdicts. */
+const CONSISTENCY_COUNT_TYPES = ['DOPS', 'Mini-CEX', 'CbD', 'EPA', 'Milestone'];
+
+function consistencyFindingRows(findings) {
+    const esc = escapeAssessmentText;
+    return findings.map(item => `<tr><td>${esc(item.date)}</td><td>${esc(item.station)}</td><td>${esc(item.type)}</td><td>${esc(item.teacher)}</td><td><span class="consistency-issue consistency-${esc(item.severity)}">${esc(item.issue)}</span></td><td>${esc(item.detail)}</td></tr>`).join('');
+}
+
+function consistencyFindingTable(findings, emptyText) {
+    if (!findings.length) return `<p class="consistency-empty">${escapeAssessmentText(emptyText)}</p>`;
+    return `<div class="report-table-wrap"><table class="report-table consistency-table">
+        <thead><tr><th>日期</th><th>站別</th><th>表單</th><th>教師</th><th>問題</th><th>內容</th></tr></thead>
+        <tbody>${consistencyFindingRows(findings)}</tbody></table></div>`;
+}
+
+function consistencyScoringHtml(findings) {
+    if (!findings.length) return '<p class="consistency-empty">未發現評分內部矛盾。</p>';
+    // Uniform forms are frequent, so they are summed per station and the forms folded away.
+    const uniform = findings.filter(item => item.issue === '全項同分');
+    const others = findings.filter(item => item.issue !== '全項同分');
+    const byStation = groupBy(uniform, item => item.station);
+    const uniformHtml = uniform.length ? `<details class="consistency-fold"><summary><span class="consistency-issue consistency-review">全項同分</span> 共 ${uniform.length} 張：${Object.entries(byStation).map(([station, list]) => `${escapeAssessmentText(station)} ${list.length}`).join('、')}（子項目分數完全相同，可能沒有逐項區分）</summary>${consistencyFindingTable(uniform, '')}</details>` : '';
+    return uniformHtml + (others.length ? consistencyFindingTable(others, '') : '');
+}
+
+// records: every imported record of this trainee (renderQaView passes them unfiltered), so a type
+// filter or a deselected card never shows up as a missing form.
+function createConsistencyPage(studentName, records, gridId = 'qaGrid') {
+    if (typeof computeConsistency !== 'function') return;
+    const result = computeConsistency(records)[0];
+    if (!result) return;
+    const esc = escapeAssessmentText;
+    const opportunity = result.opportunity.filter(row => row.status !== '無基準');
+    const unlisted = result.opportunity.filter(row => row.status === '無基準');
+    const gaps = opportunity.filter(row => row.status === '缺漏');
+    const running = opportunity.filter(row => row.status === '進行中');
+    const feedbackIssues = result.feedback.filter(item => item.severity === 'gap');
+    const statusClass = { '符合': 'growth-status-success', '進行中': 'growth-status-progress', '缺漏': 'growth-status-plateau' };
+    const countCell = (row, type) => {
+        const need = row.expected?.[type];
+        const have = row.counts[type];
+        if (need === undefined) return `<td>${have || '—'}</td>`;
+        return `<td class="${have < need ? 'consistency-short' : ''}">${have}/${need}</td>`;
+    };
+    const summary = [
+        ['教學機會缺漏', `${gaps.length} 站${running.length ? `（另 ${running.length} 站進行中）` : ''}`, gaps.length],
+        ['回饋缺漏', `${feedbackIssues.length} 張`, feedbackIssues.length],
+        ['評分內部矛盾', `${result.scoring.length} 項`, result.scoring.length],
+        ['分數與評語矛盾', `${result.comment.length} 項`, result.comment.length]
+    ].map(([label, value, n]) => `<div class="consistency-chip${n ? ' has-issue' : ''}"><span>${label}</span><strong>${value}</strong></div>`).join('');
+
+    createReportPage('report-consistency', `<div class="record-summary-inner">
+        <h3 class="adaptive-title">【${esc(studentName)}】一致性檢查</h3>
+        <p class="report-page-lead">依這位學員全部匯入的紀錄自動篩出需要再確認的項目（不受類型篩選與報告選取影響）；這些是提醒，不代表判定。</p>
+        <div class="consistency-summary">${summary}</div>
+
+        <h4 class="consistency-heading">一、教學機會</h4>
+        <div class="report-table-wrap"><table class="report-table consistency-table">
+            <thead><tr><th>站別</th><th>期間</th>${CONSISTENCY_COUNT_TYPES.map(type => `<th>${type}</th>`).join('')}<th>狀態</th></tr></thead>
+            <tbody>${opportunity.map(row => `<tr><th scope="row">${esc(row.station)}</th><td>${esc(row.from)}<br>至 ${esc(row.to)}</td>${CONSISTENCY_COUNT_TYPES.map(type => countCell(row, type)).join('')}<td><span class="growth-status ${statusClass[row.status]}">${esc(row.status)}</span></td></tr>`).join('')}</tbody>
+        </table></div>
+        <p class="growth-note">格內為「實際/預期」張數，預期為各站完成輪訓的最少張數（依現有學員紀錄推得，可在 analysis.js 的 EXPECTED_COUNTS 修改）。最後一張表單距資料最新日期 30 天內的站視為進行中。${unlisted.length ? `未設基準的站：${unlisted.map(row => esc(row.station)).join('、')}。` : ''}名冊以外、完全沒有紀錄的站無法偵測。</p>
+        ${consistencyFindingTable(result.feedback, '每張直接觀察表單都有具體回饋。')}
+
+        <h4 class="consistency-heading">二、評分內部矛盾</h4>
+        ${consistencyScoringHtml(result.scoring)}
+        <p class="growth-note">DOPS 與 EPA 測的是不同的東西（單一操作的分數 vs. 整項任務可放手到什麼程度），不會一一對應；DOPS 觀察的是檢查操作本身，因此只與 EPA 的 OPA2（執行檢查）對照，只列出明顯落差：OPA2 升 3 級以上但 DOPS 前後 3 張平均變化不到 3 分，或 DOPS 最後 3 張平均 85 分以上但最近一次 OPA2 仍在 3a 以下。OPA1–3 是不同階段，同一張表各階段等級不同、或三項同分都屬正常，不列為矛盾；換教師跳升以同一個 OPA 前後比較；Milestone 與 EPA 落差只在 EPA 各階段都指向相反方向時列出。</p>
+
+        <h4 class="consistency-heading">三、分數與評語矛盾</h4>
+        ${consistencyFindingTable(result.comment, '未發現 EPA 等級與評語相互矛盾的情形。')}
+        <p class="growth-note">只檢查 EPA：3c 以上卻在 OPA 評語寫「需協助」「需在旁指導」「無法獨立」「不熟練」等；2b 以下卻沒有任何改善建議。</p>
+    </div>`, gridId);
+}
+
+function createTeacherComparisonPage(records, gridId = 'qaGrid') {
+    if (typeof compareTeachers !== 'function') return;
+    const result = compareTeachers(records);
+    if (!result) return;
+    const esc = escapeAssessmentText;
+    const levelRange = (first, last) => first === null ? '—' : `L${formatNumber(first)} → L${formatNumber(last)}`;
+    const epaRange = (first, last) => first ? `${first.join('/')} → ${last.join('/')}` : '—';
+    const comparisonClass = text => text.startsWith('同一教師') ? 'growth-status-success' : text.startsWith('不同教師') ? 'growth-status-plateau' : 'growth-status-insufficient';
+    createReportPage('report-teacher-comparison', `<div class="record-summary-inner">
+        <h3 class="adaptive-title">跨學員教師評分比較（${result.students.length} 位學員）</h3>
+        <p class="report-page-lead">不同教師評的是不同學員，平均高低不代表誰比較嚴；本頁只列出需要以共同影片校準的地方。</p>
+
+        <h4 class="consistency-heading">建議優先校準的教師</h4>
+        ${result.calibration.length ? `<ul class="consistency-list">${result.calibration.map(item => `<li><strong>${esc(item.teacher)}</strong>：${item.reasons.map(esc).join('；')}</li>`).join('')}</ul>` : '<p class="consistency-empty">沒有需要優先校準的教師。</p>'}
+
+        <h4 class="consistency-heading">各站比較</h4>
+        <div class="report-table-wrap"><table class="report-table consistency-table">
+            <thead><tr><th>站別</th><th>比較方式</th><th>學員</th><th>評分教師</th><th>EPA OPA1–3 起→終</th><th>Milestone 平均 起→終</th></tr></thead>
+            <tbody>${result.stations.map(station => station.rows.map((row, index) => `<tr>
+                ${index === 0 ? `<th scope="row" rowspan="${station.rows.length}">${esc(station.station)}</th><td rowspan="${station.rows.length}"><span class="growth-status ${comparisonClass(station.comparison)}">${esc(station.comparison)}</span></td>` : ''}
+                <td>${esc(row.student)}</td><td>${row.teachers.map(esc).join('<br>')}${row.jumpAtChange ? ' <span class="growth-tag">換教師時跳升</span>' : ''}</td>
+                <td>${esc(epaRange(row.epaFirst, row.epaLast))}</td><td>${esc(levelRange(row.milestoneFirst, row.milestoneLast))}</td></tr>`).join('')).join('')}</tbody>
+        </table></div>
+
+        <h4 class="consistency-heading">各教師的全項同分比例</h4>
+        <div class="report-table-wrap"><table class="report-table consistency-table">
+            <thead><tr><th>教師</th><th>Milestone＋EPA 張數</th><th>Milestone 全項同分</th><th>比例</th><th>評過的學員</th><th>站別</th></tr></thead>
+            <tbody>${result.teachers.map(row => `<tr><th scope="row">${esc(row.teacher)}</th><td>${row.forms}</td><td>${row.uniform}/${row.milestoneForms}</td><td class="${row.milestoneForms >= 4 && row.uniformRate >= 0.5 ? 'consistency-short' : ''}">${Math.round(row.uniformRate * 100)}%</td><td>${row.students.map(esc).join('、')}</td><td>${row.stations.map(esc).join('、')}</td></tr>`).join('')}</tbody>
+        </table></div>
+        <p class="growth-note">全項同分：Milestone 12 項給同一個等級（EPA 的 OPA1–3 是不同階段，三項同分屬正常，不計入）。比例偏高不代表評錯，但表示這些表單無法看出各能力之間的差異。Milestone 4 張以上且比例達 50% 者列入校準建議。</p>
+    </div>`, gridId);
 }
 
 function buildFeedbackRows(records) {
@@ -1567,7 +1987,7 @@ function openFolderPicker() {
 }
 
 function toggleSort() { sortDirection = sortDirection === 'desc' ? 'asc' : 'desc'; const icon = document.getElementById('sortIcon'); if (icon) icon.className = `fas fa-sort-amount-${sortDirection === 'desc' ? 'down' : 'up'} text-teal-500`; const txt = document.getElementById('sortText'); if (txt) txt.innerText = `日期：${sortDirection === 'desc' ? '新到舊' : '舊到新'}`; switchView(currentViewMode()); }
-function currentViewMode() { if (document.getElementById('cardModeBtn')?.classList.contains('mode-active')) return 'card'; if (document.getElementById('compareModeBtn')?.classList.contains('mode-active')) return 'compare'; return 'chart'; }
+function currentViewMode() { if (document.getElementById('cardModeBtn')?.classList.contains('mode-active')) return 'card'; if (document.getElementById('compareModeBtn')?.classList.contains('mode-active')) return 'compare'; if (document.getElementById('qaModeBtn')?.classList.contains('mode-active')) return 'qa'; return 'chart'; }
 function sortDataList(list) {
     return list.sort((a, b) => {
         const order = String(a.date ?? '').localeCompare(String(b.date ?? ''));
@@ -1829,7 +2249,7 @@ function updatePendingButton(mode) {
     const button = typeof document !== 'undefined' ? document.getElementById('pendingFilterButton') : null;
     if (!button) return;
     const count = getBaseFilteredData().filter(isPendingRecord).length;
-    button.hidden = !historyData.length || mode === 'chart';
+    button.hidden = !historyData.length || mode === 'chart' || mode === 'qa';
     button.classList[pendingOnly ? 'add' : 'remove']('is-active');
     button.setAttribute?.('aria-pressed', String(pendingOnly));
     const label = document.getElementById('pendingFilterCount');
