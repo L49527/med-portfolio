@@ -13,7 +13,7 @@ let exportedBlob;
 const context = vm.createContext({ document, console, window: {}, Blob,
     URL: { createObjectURL(blob) { exportedBlob = blob; return 'blob:fixture'; }, revokeObjectURL() {} },
     setTimeout() {}, alert() {} });
-for (const file of ['import.js', 'relay.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
+for (const file of ['import.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
 const run = code => vm.runInContext(code, context);
 
 // A scored skills form must still appear when its student's own feedback is empty.

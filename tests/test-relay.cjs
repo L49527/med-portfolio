@@ -9,7 +9,7 @@ const makeNode = () => ({innerHTML:'',textContent:'',value:'all',hidden:false,da
 const context = vm.createContext({document:{getElementById(id){return nodes[id] ||= makeNode();},
     createElement:makeNode,querySelectorAll(){return [];}},window:{},console,
     setTimeout(){return 1;},clearTimeout(){},alert(){}});
-for(const file of ['import.js','relay.js','app.js']) {
+for(const file of ['import.js','app.js']) {
     const p=path.join(__dirname,'..',file);
     if(fs.existsSync(p)) vm.runInContext(fs.readFileSync(p,'utf8'),context,{filename:file});
 }

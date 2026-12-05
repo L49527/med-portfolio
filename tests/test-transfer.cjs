@@ -13,7 +13,7 @@ function makeTab() {
     const context = vm.createContext({document:{getElementById(id){return nodes[id] ||= makeNode();},
         createElement:makeNode,querySelectorAll(){return [];}},window:{},console,crypto:webcrypto,
         setTimeout,clearTimeout,alert(){}});
-    for (const file of ['import.js','relay.js','app.js']) {
+    for (const file of ['import.js','app.js']) {
         vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context,{filename:file});
     }
     vm.runInContext('class File { constructor(parts, name) { this.name = name; } }', context);

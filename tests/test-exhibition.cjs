@@ -24,16 +24,24 @@ const configs = [];
 const alerts = [];
 function Chart(_ctx, config) { configs.push(config); this.destroy = () => {}; }
 const context = vm.createContext({ document, console, window: {}, setTimeout, clearTimeout, alert: message => alerts.push(message), Chart });
-for (const file of ['import.js', 'relay.js', 'app.js']) {
+for (const file of ['import.js', 'app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
 }
 const run = code => vm.runInContext(code, context);
 const hasChart = title => nodes.chartGrid.children.some(card => card.innerHTML.includes(title));
+const canvasCount = card => (card.innerHTML.match(/<canvas/g) || []).length;
 const chartTitled = title => {
     const index = nodes.chartGrid.children.findIndex(card => card.innerHTML.includes(title));
     assert.ok(index >= 0, `missing chart: ${title}`);
-    const before = nodes.chartGrid.children.slice(0, index).filter(card => /<canvas/.test(card.innerHTML)).length;
-    return { card: nodes.chartGrid.children[index], config: configs[before] };
+    const before = nodes.chartGrid.children.slice(0, index).reduce((sum, card) => sum + canvasCount(card), 0);
+    const card = nodes.chartGrid.children[index];
+    // A page of several charts (chart-panels): panel(subtitle) gives that chart's config.
+    const subtitles = [...card.innerHTML.matchAll(/<div class="chart-panel"><h4>([^<]*)<\/h4>/g)].map(match => match[1]);
+    const panel = subtitle => {
+        assert.ok(subtitles.includes(subtitle), `missing panel: ${subtitle}`);
+        return configs[before + subtitles.indexOf(subtitle)];
+    };
+    return { card, config: configs[before], subtitles, panel };
 };
 
 // Score parsing keeps missing values out of the charts.
@@ -58,15 +66,19 @@ context.fixture = [
 run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: fixture })');
 
 // DOPS: blank score is null (not 0), and the "其他項目" record is still drawn.
-const dopsCT = chartTitled('DOPS 部位細項成績 - CT').config;
+// Every station's DOPS parts share one page, in rotation order.
+const dopsPage = chartTitled('DOPS 部位細項成績（各站）');
+assert.deepEqual(dopsPage.subtitles, ['CT', '未分類儀器']);
+assert.ok(!hasChart('DOPS 部位細項成績 - CT'), 'no page per station');
+const dopsCT = dopsPage.panel('CT');
 assert.deepEqual(Array.from(dopsCT.data.labels), ['胸腹部']);
 assert.deepEqual(Array.from(dopsCT.data.datasets.map(ds => ds.data[0])), [78, 90, null]);
 assert.equal(dopsCT.data.datasets[0].label, '第 1 次');
 assert.deepEqual(Array.from(dopsCT.data.datasets[0].valueLabels[0]), ['78', '03/15']);
-const dopsOther = chartTitled('DOPS 部位細項成績 - 未分類儀器').config;
+const dopsOther = dopsPage.panel('未分類儀器');
 assert.deepEqual(Array.from(dopsOther.data.labels), ['其他項目']);
 assert.equal(dopsOther.data.datasets[0].data[0], 82);
-assert.doesNotMatch(chartTitled('DOPS 部位細項成績 - CT').card.innerHTML, /chart-caption|chart-note/);
+assert.doesNotMatch(dopsPage.card.innerHTML, /chart-caption|chart-note/);
 console.log('PASS: DOPS missing scores, 其他項目, attempt labels, no text under the chart');
 
 // Exam: the latest of two 學前 attempts is used, not whichever happened to overwrite.
@@ -133,12 +145,15 @@ context.fixture2 = [
 ];
 run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: fixture2 })');
 const titles2 = nodes.chartGrid.children.map(card => card.innerHTML);
-assert.ok(titles2.some(html => html.includes('Milestone 核心能力成長 - MRI')));
-assert.ok(titles2.some(html => html.includes('Milestone 核心能力成長 - Angio')));
+const radars = chartTitled('Milestone 核心能力成長（各站）');
+assert.deepEqual(radars.subtitles, ['Angio', 'MRI'], 'one radar per station, on one page');
+assert.equal(radars.panel('MRI').data.datasets.length, 2);
 assert.deepEqual(Array.from(chartTitled('Milestone 核心能力歷次趨勢 - MRI').config.data.datasets[0].data), [1, 3]);
 const singles = chartTitled('實習總評量表 評量分數');
 assert.deepEqual(Array.from(singles.config.data.datasets[0].data), [100, 73]);
-assert.deepEqual(Array.from(singles.config.data.labels, label => Array.from(label).join('')), ['到職訓練評量表（07/01）', '職前自我評估表（07/01）']);
+assert.deepEqual(Array.from(singles.config.data.labels), ['到職訓練評量表', '職前自我評估表']);
+assert.equal(singles.config.options.indexAxis, 'x');
+assert.deepEqual(Array.from(singles.config.data.datasets[0].valueLabels[0]), ['100', '07/01'], 'the date sits with the score');
 assert.ok(!titles2.some(html => /-27/.test(html)));
 console.log('PASS: Milestone per rotation and 實習總評量表 per form');
 assert.equal(run("reportGroupName({ type: '實習總評量表', title: '3-5放射線治療技術學_學生臨床實習學期測驗及評核成績紀錄表' })"), '3-5放射線治療技術學_學生臨床實習學期測驗及評核成績紀錄表');
@@ -306,13 +321,14 @@ context.dopsStages = [
     { ...base, id: 'q6', type: 'DOPS', title: 'DOPS-學中訓練-影像醫學科', instrumentType: 'Mammo', date: '2026-08-04', scoreRaw: '86' }
 ];
 run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: dopsStages })');
-const ctParts = chartTitled('DOPS 部位細項成績 - CT').config;
+const partsPage = chartTitled('DOPS 部位細項成績（各站）');
+const ctParts = partsPage.panel('CT');
 assert.equal(JSON.stringify(ctParts.data.labels.flat()), JSON.stringify(['胸腹部']));
-assert.ok(chartTitled('DOPS 部位細項成績 - Mammo'));
+assert.ok(partsPage.panel('Mammo'));
 assert.ok(chartTitled('DOPS 學前／學後對比'));
 console.log('PASS: DOPS part charts leave out 學前／學後');
 
-// 基礎課程 with many long course names: horizontal bars, no empty slots, wrapped labels.
+// 基礎課程 with many long course names: vertical like every bar chart, no empty slots, names on two lines.
 configs.length = 0; nodes.chartGrid.children.length = 0;
 const courses = ['醫事放射相關法規', '注射對比劑作業流程', '洗手五時機', '醫病關係與溝通技巧', '對比劑安全', '數位影像儲傳系統', '心理支援（如：後疫情之職場心理韌性/復原力）'];
 context.courseFixture = courses.flatMap((name, i) => {
@@ -321,11 +337,16 @@ context.courseFixture = courses.flatMap((name, i) => {
 });
 run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: courseFixture })');
 const course = chartTitled('基礎課程細項成績').config;
-assert.equal(course.options.indexAxis, 'y');
+assert.equal(course.options.indexAxis, 'x', 'bar charts are all vertical');
+assert.equal(course.options.scales.x.ticks.maxRotation, 0, 'labels stay level');
+assert.deepEqual(Array.from(course.data.labels[6]), ['心理支援（如：後疫情之', '職場心理韌性/復原力）'], 'a long name shows whole on two lines');
 assert.ok(course.data.datasets.every(ds => ds.skipNull === true));
 assert.ok(course.data.labels.some(label => Array.isArray(label) && label.length === 2), 'long names wrap onto two lines');
 assert.deepEqual(Array.from(course.data.datasets[0].valueLabels[0]), ['80', '07/10']);
-console.log('PASS: basic course chart is horizontal without overlapping labels');
+assert.deepEqual(Array.from(run("axisLabel('一般診斷攝影-第一季')")), ['一般診斷攝影-', '第一季'], 'a long name breaks at a natural point');
+assert.deepEqual(Array.from(run("axisLabel('頭頸部診斷攝影或治療(DSA)')")), ['頭頸部診斷攝影或治療', '(DSA)']);
+assert.equal(run("axisLabel('醫事放射相關法規')"), '醫事放射相關法規', 'a short name stays on one line');
+console.log('PASS: basic course chart is vertical with names on two lines');
 
 // Import result: duplicates are listed, the result can stay, and failed e-Portfolio forms can be retried.
 const detailsBody = makeNode();
@@ -371,3 +392,47 @@ const msTrend = chartTitled('Milestone 核心能力歷次趨勢');
 assert.equal(msTrend.config.options.plugins.legend.display, false);
 assert.match(msTrend.card.innerHTML, /class="chart-legend".*醫學影像知識<\/th>\s*<td>L2 → L3.5<\/td>/s);
 console.log('PASS: trend charts use an aligned table legend');
+
+// Mini-CEX / CbD: one chart per type with every item, items assessed once included.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+context.skills = [
+    { ...base, id: 's1', type: 'CbD', title: 'CbD-病例一-影像醫學科', instrumentType: 'CT', date: '2026-01-05', scoreRaw: '80' },
+    { ...base, id: 's2', type: 'CbD', title: 'CbD-病例一-影像醫學科', instrumentType: 'CT', date: '2026-02-05', scoreRaw: '88' },
+    { ...base, id: 's3', type: 'CbD', title: 'CbD-病例二-影像醫學科', instrumentType: 'MRI', date: '2026-03-05', scoreRaw: '55' },
+    { ...base, id: 's4', type: 'Mini-CEX', title: 'Mini-CEX-溝通-影像醫學科', instrumentType: 'CT', date: '2026-01-06', scoreRaw: '85' }
+];
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: skills })');
+const skillTitles = nodes.chartGrid.children.map(card => card.innerHTML).filter(html => html.includes('<canvas'));
+assert.equal(skillTitles.filter(html => html.includes('CbD')).length, 1, 'one CbD page');
+assert.equal(skillTitles.filter(html => html.includes('Mini-CEX')).length, 1, 'one Mini-CEX page');
+assert.ok(!skillTitles.some(html => /成長曲線|細項成績對照|CbD 評量分數/.test(html)));
+const cbd = chartTitled('CbD 細項成績').config;
+assert.equal(cbd.data.labels.length, 2, 'the item assessed once is on the same chart');
+assert.equal(cbd.options.scales.y.min, 50, 'the axis starts low enough for a score under 60');
+console.log('PASS: Mini-CEX and CbD each on one chart');
+
+// Text records of the same form share one page, in date order.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+context.texts = [
+    { ...base, id: 'w1', type: '單站評量', title: '全人照護教育紀錄表', date: '2026-01-10', teacherName: '老師甲', studentFeedback: '第一份內容' },
+    { ...base, id: 'w2', type: '單站評量', title: '全人照護教育紀錄表', date: '2026-03-10', teacherName: '老師乙', studentFeedback: '第二份內容' },
+    { ...base, id: 'w3', type: '單站評量', title: '心得報告', date: '2026-02-10', studentFeedback: '心得' }
+];
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: texts })');
+const textPages = nodes.chartGrid.children.filter(card => /record-summary/.test(card.className) && !/report-page/.test(card.className));
+assert.equal(textPages.length, 2, 'one page per form');
+const holistic = textPages.find(card => card.innerHTML.includes('全人照護教育紀錄表'));
+assert.match(holistic.innerHTML, /全人照護教育紀錄表（2 份）/);
+assert.match(holistic.innerHTML, /第 1 份 · 2026-01-10 · 老師甲.*第一份內容.*第 2 份 · 2026-03-10 · 老師乙.*第二份內容/s);
+assert.ok(textPages.some(card => /單站評量｜心得報告<\/h3>/.test(card.innerHTML)), 'a single form keeps its own page');
+// Forms exported without written content are listed as one table.
+configs.length = 0; nodes.chartGrid.children.length = 0;
+context.bare = [
+    { ...base, id: 'b1', type: '單站評量', title: '全人照護教育紀錄表', date: '2026-01-10', teacherName: '老師甲', trainingType: '影像醫學科' },
+    { ...base, id: 'b2', type: '單站評量', title: '全人照護教育紀錄表', date: '2026-03-10', teacherName: '老師乙', trainingType: '影像醫學科' }
+];
+run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: bare })');
+const barePage = nodes.chartGrid.children.find(card => card.innerHTML.includes('全人照護教育紀錄表（2 份）'));
+assert.match(barePage.innerHTML, /record-group-table.*<td>第 1 份<\/td><td>2026-01-10<\/td><td>老師甲<\/td><td>影像醫學科<\/td>.*<td>第 2 份<\/td>/s);
+assert.match(barePage.innerHTML, /沒有這些表單的文字內容/);
+console.log('PASS: text records grouped by form');

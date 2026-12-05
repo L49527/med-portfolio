@@ -266,16 +266,74 @@
         return rows.filter(Boolean).sort((a, b) => a.student.localeCompare(b.student) || a.from.localeCompare(b.from) || a.station.localeCompare(b.station));
     }
 
+    // Milestone items are mostly shared across stations, so a trainee's Milestones form one curve over
+    // the whole training: a small dip on arriving at a new station, then a rise. (EPA is different: it
+    // rates the station's own examination, so it is only ever compared inside one station.)
+    const MILESTONE_STATION_DROP = 1; // a dip of a whole level or more at a station change is worth a look
+
+    function computeMilestoneJourney(records, options = {}) {
+        const target = options.target ?? DEFAULT_TARGETS.milestone;
+        const byStudent = new Map();
+        (Array.isArray(records) ? records : []).forEach((record, index) => {
+            if (!record || recordType(record) !== 'Milestone' || !validDate(record.date)) return;
+            const student = text(record.studentName || record.student || record.student_name);
+            const station = stationName(record.instrumentType || record.station);
+            const value = average(milestoneLevels(record));
+            if (!student || !station || value === null) return;
+            if (!byStudent.has(student)) byStudent.set(student, []);
+            byStudent.get(student).push({ date: text(record.date), station, teacher: text(record.teacherName) || '未註明', value, levels: milestoneLevels(record), core: coreValues(milestoneLevels(record)), index });
+        });
+        return [...byStudent.entries()].map(([student, list]) => {
+            const points = list.sort((a, b) => a.date.localeCompare(b.date) || a.index - b.index)
+                .map(({ index, ...point }) => point);
+            // Consecutive forms of one station make a segment; a station visited twice gets two.
+            const segments = [];
+            points.forEach((point, index) => {
+                const current = segments[segments.length - 1];
+                if (current && current.station === point.station) {
+                    current.end = index;
+                } else {
+                    segments.push({ station: point.station, start: index, end: index });
+                }
+            });
+            segments.forEach(segment => {
+                segment.from = points[segment.start].date;
+                segment.to = points[segment.end].date;
+                segment.first = points[segment.start].value;
+                segment.last = points[segment.end].value;
+                segment.count = segment.end - segment.start + 1;
+            });
+            const changes = segments.slice(1).map((segment, i) => {
+                const previous = segments[i];
+                const before = points[previous.end];
+                const after = points[segment.start];
+                const change = Math.round((after.value - before.value) * 100) / 100;
+                return {
+                    from: previous.station, to: segment.station, before, after, change,
+                    large: change <= -MILESTONE_STATION_DROP,
+                    // Did the new station end at least where the previous one ended?
+                    recovered: segment.last >= previous.last
+                };
+            });
+            const values = points.map(point => point.value);
+            return {
+                student, target, points, segments, changes,
+                first: values[0], last: values[values.length - 1],
+                status: describeChange(values, target)
+            };
+        }).sort((a, b) => a.student.localeCompare(b.student));
+    }
+
     // Shared with the consistency checks below so both read stations, form types and levels the same way.
     const helpers = {
         text, average, validDate, stationName, recordType, milestoneLevels, opaLevels, targetFor,
-        OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, DEFAULT_TARGETS, OPA_STAGES
+        OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, DEFAULT_TARGETS, OPA_STAGES, computeMilestoneJourney
     };
-    return { computeStationGrowth, STATION_ALIASES, TARGET_MILESTONES, CORE_COMPETENCIES, CORE_MAP, OPA_VALUE_MAP, OPA_STAGES, helpers };
+    return { computeStationGrowth, computeMilestoneJourney, MILESTONE_STATION_DROP, STATION_ALIASES, TARGET_MILESTONES, CORE_COMPETENCIES, CORE_MAP, OPA_VALUE_MAP, OPA_STAGES, helpers };
 })();
     const consistency = (function createConsistencyApi(h, computeStationGrowth) {
     const { text, average, validDate, stationName, recordType, milestoneLevels, opaLevels, targetFor,
-        OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, OPA_STAGES } = h;
+        OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, OPA_STAGES, computeMilestoneJourney } = h;
 
     // Minimum forms per completed rotation, read off two complete trainees' records (2025–2026).
     // Edit here when the department confirms its own list.
@@ -300,6 +358,27 @@
     // out because feedback uses them to describe checks (「檢查有無遺漏」).
     const NEEDS_SUPERVISION = /需(?:要)?(?:協助|提醒|在旁|指導)|在旁(?:指導|協助)|無法獨立|尚無法|不熟(?:悉|練)|尚不熟|不夠熟/;
     const OPA_LABEL = { 1: '1', 2: '2a', 3: '2b', 4: '3a', 5: '3b', 6: '3c', 7: '4', 8: '5' };
+    // A whole field made of one stock phrase (「注意病人安全」「儀器操作熟練」) names an area but says
+    // nothing the trainee did. Matched on the field with punctuation and spaces removed.
+    const GENERIC_PHRASE = /^(?:開始|請|宜|可|可以|需|要)?多?(?:注意|落實|確實|加強|練習|熟悉|執行|重視)*(?:病人安全|儀器操作|影像品質|三讀五對|檢查流程|操作流暢度|流暢度|學習態度|學習狀態|態度)(?:熟練|良好|佳|很好|可以更流暢|更流暢|要注意|確認)?$/;
+    // Item and competency names from the official 放射診斷組 EPA forms and the course map. A field that
+    // only repeats one of them is a heading, not an observation.
+    const TEMPLATE_ITEMS = [
+        '執行品質保證作業', '確認醫囑與病人辨識', '檢查流程說明與病人安全確認', '感染管制', '輻射安全防護', '磁場安全防護',
+        '檢查擺位與參數設定', '選擇線圈與檢查擺位', '依醫囑執行檢查', '依醫囑執行檢查及參數調整', '病人安全照護及處理', '異常事件之處置',
+        '病人檢查後注意事項說明', '環境清潔與維護', '檢查設備復歸與維護', '影像品管與後處理', '影像品質確認與傳輸',
+        '檢查流程說明及衛教', '詢問乳房相關病史與記錄', '病人安全確認', '感染管制及設備清潔', '影像品質校正',
+        '確認醫囑病人辨識與病人檢查準備', '簡易檢查說明與病人安全確認', '依病人狀況採取輻射防護措施', '儀器設備確認', '擺位執行',
+        '儀器操作設定', '依醫囑完成定位程序', '檢查中執行對比劑操作', '病人狀況詢問與處置', '病人簡易衛教說明', '儀器設備整理',
+        '環境清潔與整理', '影像調整與上傳', '病人相關訊息交班', '影像處理與品質分析', '影像後處理與品質管理', '影像處理與品質管理',
+        '檢查前準備', '執行造影檢查', '執行攝影檢查', '檢查後處置', '醫學影像及放射科學知識', '醫病關係及團隊溝通能力', '病人照護', '提升本職技能', '專業素養'
+    ];
+    // A field that opens with the order's own headings is a pasted examination order, not feedback.
+    // Feedback that only mentions 檢查項目 in passing (「與病人說明檢查項目：…」) is left alone.
+    const PASTED_ORDER = /^\s*檢查(?:項目|目的)\s*[:：]/;
+    const SIMILAR = 0.85;          // character-pair similarity treated as "almost the same text"
+    const REUSE_MIN = 6;           // shorter fields are too common to call a reuse
+    const CROSS_STUDENT_MIN = 15;  // across trainees only longer passages count: short stock lines coincide
     // DOPS and EPA measure different things (one procedure's score vs. how far a teacher lets go of a
     // task), so only clear gaps between them are raised. DOPS observes the examination itself, so it is
     // set against OPA2 (執行檢查) only. Both rules compare the first and the last three DOPS of a
@@ -372,9 +451,58 @@
         return rows.sort((a, b) => a.from.localeCompare(b.from));
     }
 
+    // Every feedback field of a form, labelled as the form shows it.
+    function feedbackFields(record) {
+        const fields = [['表現良好', text(record.feedbackGood)], ['建議加強', text(record.feedbackNeeds)]];
+        if (record.kind === 'EPA') [1, 2, 3].forEach(index => fields.push([`OPA${index}`, opaFeedback(record, index)]));
+        // Some exports keep HTML character references (&#034;); they are read as the characters they stand for.
+        const decode = value => value.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+            .replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+        return fields.filter(([, value]) => value).map(([label, value]) => ({ label, value: decode(value), key: compact(decode(value)) }));
+    }
+    const pairs = value => {
+        const set = new Set();
+        for (let i = 0; i < value.length - 1; i++) set.add(value.slice(i, i + 2));
+        return set;
+    };
+    const similarity = (a, b) => {
+        const pa = pairs(a);
+        const pb = pairs(b);
+        if (!pa.size || !pb.size) return 0;
+        let shared = 0;
+        pa.forEach(pair => { if (pb.has(pair)) shared += 1; });
+        return 2 * shared / (pa.size + pb.size);
+    };
+    const short = value => value.replace(/\s+/g, ' ').slice(0, 40) + (value.replace(/\s+/g, ' ').length > 40 ? '…' : '');
+    const templateItem = key => TEMPLATE_ITEMS.find(item => key === item || (key.length <= item.length + 4 && similarity(key, item) >= 0.7));
+    // The same point written twice inside one field (「1. 能理解 X 的用途 2. 能 X 的用途」). Only an
+    // exact repeat, or one with up to three characters dropped, counts: parallel points such as
+    // 「正面從 L5-S1…」「側面從 L5-S1…」 or 「two vessels」「over two vessels」 are different points.
+    const isSubsequence = (shorter, longer) => {
+        let i = 0;
+        for (const char of longer) if (char === shorter[i]) i += 1;
+        return i === shorter.length;
+    };
+    const samePoint = (a, b) => {
+        const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+        return a === b || (shorter.length >= 10 && longer.length - shorter.length <= 3 && isSubsequence(shorter, longer));
+    };
+    const repeatedPoint = value => {
+        // Digits are kept here: 「IC 下 2 指」 and 「IC 下 4-5 指」 are different points.
+        const parts = value.split(/\d+\s*[.、．)）]|[。；;\n]/)
+            .map(part => text(part).replace(/[\s，、,.!！?？:：…~～()（）"'「」-]/g, '')).filter(part => part.length >= 6);
+        for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
+            if (samePoint(parts[i], parts[j])) return parts[j];
+        }
+        return null;
+    };
+
     function feedbackFor(records) {
         const findings = [];
+        const seen = [];  // earlier fields of this trainee, for reuse across forms
         records.filter(record => FEEDBACK_TYPES.has(record.kind)).forEach(record => {
+            const fields = feedbackFields(record);
+            const before = findings.length;
             const good = text(record.feedbackGood);
             const improve = [text(record.feedbackNeeds), opaFeedback(record, 1), opaFeedback(record, 2), opaFeedback(record, 3)]
                 .filter(Boolean).join('\n');
@@ -385,8 +513,58 @@
             } else if (!improve) {
                 findings.push(finding(record, '只有優點、無改善建議', `表現良好：${good.replace(/\s+/g, ' ').slice(0, 40)}`, 'note'));
             }
+            // A form already flagged as a whole (no feedback, stock words only, praise only) is not
+            // flagged again field by field for the same thing.
+            const wholeFormFlagged = findings.length > before;
+
+            // Field by field: a form with one useful field can still carry empty or stock ones.
+            if (!wholeFormFlagged) {
+                const vague = fields.filter(field => GENERIC_WORDS.test(field.key) || GENERIC_PHRASE.test(field.key));
+                if (vague.length) findings.push(finding(record, '空泛欄位', vague.map(field => `${field.label}「${short(field.value)}」`).join('、'), 'note'));
+            }
+            const headings = fields.map(field => ({ field, item: templateItem(field.key) })).filter(item => item.item);
+            if (headings.length) findings.push(finding(record, '只寫項目名稱', headings.map(({ field }) => `${field.label}「${short(field.value)}」`).join('、') + '：只寫了評量項目的名稱，沒有寫出表現', 'note'));
+            fields.filter(field => PASTED_ORDER.test(field.value)).forEach(field => {
+                findings.push(finding(record, '貼上檢查單', `${field.label}是檢查單內容而非評語：${short(field.value)}`, 'review'));
+            });
+            fields.forEach(field => {
+                const point = repeatedPoint(field.value);
+                if (point) findings.push(finding(record, '同一欄重複', `${field.label}同一點寫了兩次：「${point.slice(0, 30)}」`, 'note'));
+            });
+
+            // The same text in two fields of one form, or again on a later form of this trainee.
+            const usable = fields.filter(field => field.key.length >= REUSE_MIN && !GENERIC_WORDS.test(field.key));
+            const inForm = [];
+            usable.forEach((field, i) => usable.slice(i + 1).forEach(other => {
+                if (field.key === other.key) inForm.push(`${field.label} 與 ${other.label}`);
+            }));
+            if (inForm.length) findings.push(finding(record, '同表各欄相同', `${inForm.join('、')}寫了一樣的內容：${short(usable[0].value)}`, 'review'));
+            const reused = [];
+            usable.forEach(field => {
+                const match = seen.find(item => item.key === field.key)
+                    || (field.key.length >= 15 ? seen.find(item => item.key.length >= 15 && similarity(item.key, field.key) >= SIMILAR) : null);
+                if (match) reused.push(`${field.label}${match.key === field.key ? '與' : '幾乎同'} ${match.date} ${match.type} ${match.label}`);
+            });
+            if (reused.length) findings.push(finding(record, '重複使用相同回饋', reused.join('、'), 'review'));
+            usable.forEach(field => seen.push({ ...field, date: record.date, type: record.kind }));
         });
         return findings;
+    }
+
+    // Long passages that appear word for word in more than one trainee's forms: specific observations
+    // cannot be the same for two people, so the later copies say nothing about that trainee.
+    function crossStudentCopies(prepared) {
+        const byKey = new Map();
+        prepared.filter(record => FEEDBACK_TYPES.has(record.kind)).forEach(record => {
+            feedbackFields(record).filter(field => field.key.length >= CROSS_STUDENT_MIN).forEach(field => {
+                if (!byKey.has(field.key)) byKey.set(field.key, { text: field.value, uses: [] });
+                byKey.get(field.key).uses.push({ student: record.student, teacher: record.teacherName, station: record.station, date: record.date, type: record.kind, field: field.label });
+            });
+        });
+        return [...byKey.values()]
+            .filter(item => new Set(item.uses.map(use => use.student)).size > 1)
+            .map(item => ({ ...item, teachers: [...new Set(item.uses.map(use => use.teacher))], students: [...new Set(item.uses.map(use => use.student))], stations: [...new Set(item.uses.map(use => use.station))] }))
+            .sort((a, b) => a.uses[0].date.localeCompare(b.uses[0].date));
     }
 
     /* 2. Internal scoring contradictions */
@@ -443,6 +621,15 @@
             }
         });
         findings.push(...dopsEpaGaps(records));
+
+        // Milestone items are mostly shared, so a station change should cost a little, not a level or
+        // more. A large dip suggests the new station's teacher reads Milestone as a station-specific scale.
+        const journey = computeMilestoneJourney(records.map(record => ({ ...record, studentName: record.student, instrumentType: record.station })))[0];
+        (journey?.changes || []).filter(change => change.large).forEach(change => {
+            const record = records.find(item => item.kind === 'Milestone' && item.station === change.to && item.date === change.after.date) || records[0];
+            findings.push(finding(record, '換站時 Milestone 大幅下降',
+                `${change.from} 最後 L${change.before.value}（${change.before.teacher}，${change.before.date}）→ ${change.to} 第一次 L${change.after.value}（${change.after.teacher}，${change.after.date}），降 ${Math.abs(change.change)} 級；Milestone 多為共同項目，請確認是否把它當成該站的專業評分`));
+        });
         return findings.sort((a, b) => a.date.localeCompare(b.date));
     }
 
@@ -573,11 +760,15 @@
         };
         stations.filter(row => row.comparison.startsWith('不同教師')).forEach(row => row.teachers.forEach(teacher => add(teacher, `${row.station} 由不同教師評不同學員`)));
         growthRows.filter(row => row.flags.teacherChange.jumpAtChange).forEach(row => row.teachers.forEach(teacher => add(teacher, `${row.station} 換教師時等級跳升`)));
+        const copies = crossStudentCopies(prepared);
+        const copiesByTeacher = new Map();
+        copies.forEach(item => item.teachers.forEach(teacher => copiesByTeacher.set(teacher, (copiesByTeacher.get(teacher) || 0) + 1)));
+        copiesByTeacher.forEach((count, teacher) => add(teacher, `相同回饋出現在不同學員 ${count} 段`));
         teacherRows.filter(row => row.milestoneForms >= 4 && row.uniformRate >= 0.5).forEach(row => add(row.teacher, `Milestone 全項同分 ${row.uniform}/${row.milestoneForms} 張`));
         const calibration = [...priority.entries()].map(([teacher, reasons]) => ({ teacher, reasons: [...reasons] }))
             .sort((a, b) => b.reasons.length - a.reasons.length || a.teacher.localeCompare(b.teacher));
 
-        return { students, teachers: teacherRows, stations, calibration };
+        return { students, teachers: teacherRows, stations, calibration, copies };
     }
 
     return { computeConsistency, compareTeachers, EXPECTED_COUNTS, DOPS_EPA };
@@ -586,6 +777,8 @@
     if (typeof module === 'object' && module.exports) module.exports = api;
     if (root) {
         root.computeStationGrowth = api.computeStationGrowth;
+        root.computeMilestoneJourney = api.computeMilestoneJourney;
+        root.MILESTONE_STATION_DROP = api.MILESTONE_STATION_DROP;
         root.STATION_ALIASES = api.STATION_ALIASES;
         root.computeConsistency = api.computeConsistency;
         root.compareTeachers = api.compareTeachers;

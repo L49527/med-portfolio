@@ -206,6 +206,30 @@
         assert.deepEqual(milestone.series.map(item => item.value), [2, 3]);
     }
 
+    // Milestone over the whole training: one curve in date order, split into station segments; each
+    // station change records the dip, whether it is large (a level or more), and whether the new
+    // station ended at least where the previous one did.
+    {
+        const { computeMilestoneJourney } = require('../analysis.js');
+        const [journey] = computeMilestoneJourney([
+            record({ date: '2025-01-01', instrumentType: 'X-ray', milestoneLevels: levels(2) }),
+            record({ date: '2025-02-01', instrumentType: 'X-ray', milestoneLevels: levels(4) }),
+            record({ date: '2025-03-01', instrumentType: 'CT', milestoneLevels: levels(3.5), teacherName: '教師乙' }),
+            record({ date: '2025-04-01', instrumentType: 'CT', milestoneLevels: levels(4) }),
+            record({ date: '2025-05-01', instrumentType: 'MRI', milestoneLevels: levels(1) }),
+            record({ date: '2025-06-01', instrumentType: 'MRI', milestoneLevels: levels(3) }),
+            record({ type: 'EPA', date: '2025-06-02', instrumentType: 'MRI', opaScores: { 1: '4', 2: '4', 3: '4' } })
+        ]);
+        assert.deepEqual(journey.segments.map(item => [item.station, item.first, item.last, item.count]),
+            [['一般攝影', 2, 4, 2], ['CT', 3.5, 4, 2], ['MRI', 1, 3, 2]]);
+        assert.deepEqual(journey.changes.map(item => [item.from, item.to, item.change, item.large, item.recovered]),
+            [['一般攝影', 'CT', -0.5, false, true], ['CT', 'MRI', -3, true, false]]);
+        assert.equal(journey.points[2].teacher, '教師乙');
+        assert.equal(journey.points[0].core.length, 5);
+        assert.equal(journey.first, 2);
+        assert.equal(journey.last, 3);
+    }
+
     console.log('PASS: station growth aliases, within-station comparisons, EPA crossing, flags, and skipped records');
 }
 
@@ -263,6 +287,48 @@
         assert.deepEqual(result.feedback.map(item => [item.date, item.issue]), [
             ['2026-01-01', '無回饋'], ['2026-01-02', '空泛回饋'], ['2026-01-03', '只有優點、無改善建議']
         ]);
+    }
+
+    // A Milestone dip of a level or more at a station change goes to the QA view; a small dip does not.
+    {
+        const milestone = (station, date, level, teacher) => form({ type: 'Milestone', instrumentType: station, date, teacherName: teacher, milestoneLevels: levels(level) });
+        const [result] = computeConsistency([
+            milestone('CT', '2026-01-01', '3', '教師甲'), milestone('CT', '2026-02-01', '4', '教師甲'),
+            milestone('MRI', '2026-03-01', '3.5', '教師乙'), milestone('MRI', '2026-04-01', '4', '教師乙'),
+            milestone('Angio', '2026-05-01', '2', '教師丙'), milestone('Angio', '2026-06-01', '3', '教師丙')
+        ]);
+        const drops = issues(result.scoring, '換站時 Milestone 大幅下降');
+        assert.equal(drops.length, 1);
+        assert.equal(drops[0].station, 'Angio');
+        assert.equal(drops[0].teacher, '教師丙');
+        assert.match(drops[0].detail, /MRI 最後 L4（教師乙，2026-04-01）→ Angio 第一次 L2（教師丙，2026-05-01），降 2 級/);
+    }
+
+    // Feedback field by field: stock phrases and 「無」 in one field, a field that is only an item name,
+    // a pasted order, one point written twice, two equal fields, and reuse on a later form.
+    {
+        const epa = (date, feedbacks) => form({ date, type: 'EPA', feedbackGood: '', feedbackNeeds: '', opaScores: { 1: '3a', 2: '3a', 3: '3a' }, opaFeedbacks: feedbacks });
+        const [result] = computeConsistency([
+            epa('2026-01-01', { 1: '無', 2: '若遇到儀器故障先安置病人再找組員協助', 3: '注意病人安全' }),
+            epa('2026-01-02', { 1: '檢查項目： CT, Chest (With Contrast) 檢查目的： staging', 2: '擺位正確，bolus tracking ROI 位置適當', 3: '影像處理與品質保證' }),
+            form({ date: '2026-01-03', feedbackGood: '1.能理解Spectrum image的用途 2.能Spectrum image的用途', feedbackNeeds: '1. 正面從L5-S1在片下緣，可以IC下2指對片下緣。2. 側面從L5-S1在片下緣，故可以IC下4-5指對片下緣。' }),
+            form({ date: '2026-01-04', feedbackGood: '確實核對病人並說明吸氣閉氣', feedbackNeeds: '確實核對病人並說明吸氣閉氣' }),
+            epa('2026-01-05', { 1: '無', 2: '擺位正確，bolus tracking ROI 位置適當', 3: '病人起身時協助並詢問有無頭暈' }),
+            form({ date: '2026-01-06', feedbackGood: '能主動核對病人資料，詢問病人是否知道檢查項目，並確認同意書', feedbackNeeds: '解剖位置需再熟悉' }),
+            form({ date: '2026-01-07', feedbackGood: '能主動核對病人資料，詢問病人是否知道檢查項目並確認同意書簽署。', feedbackNeeds: '解剖位置需再熟悉血管分支' })
+        ]);
+        const on = (date, name) => result.feedback.filter(item => item.date === date && item.issue === name);
+        assert.match(on('2026-01-01', '空泛欄位')[0].detail, /OPA1「無」、OPA3「注意病人安全」/);
+        assert.match(on('2026-01-02', '貼上檢查單')[0].detail, /^OPA1是檢查單內容/);
+        assert.match(on('2026-01-02', '只寫項目名稱')[0].detail, /OPA3「影像處理與品質保證」/);
+        assert.equal(on('2026-01-03', '同一欄重複').length, 1, 'parallel points with different numbers are not a repeat');
+        assert.match(on('2026-01-03', '同一欄重複')[0].detail, /^表現良好同一點寫了兩次/);
+        assert.match(on('2026-01-04', '同表各欄相同')[0].detail, /表現良好 與 建議加強/);
+        assert.match(on('2026-01-05', '重複使用相同回饋')[0].detail, /OPA2與 2026-01-02 EPA OPA2/);
+        assert.equal(on('2026-01-05', '重複使用相同回饋')[0].detail.includes('OPA1'), false, '「無」 is empty, not a reuse');
+        assert.match(on('2026-01-07', '重複使用相同回饋')[0].detail, /表現良好幾乎同 2026-01-06 DOPS 表現良好/);
+        assert.equal(on('2026-01-07', '重複使用相同回饋')[0].detail.includes('建議加強'), false, 'short fields need an exact match');
+        assert.equal(on('2026-01-06', '重複使用相同回饋').length, 0);
     }
 
     // Scoring: EPA OPA1–3 are different stages, so neither one level for all three nor levels on both
@@ -355,6 +421,21 @@
         assert.ok(reasons['教師乙'].some(reason => reason.includes('CT 由不同教師')));
         assert.ok(!reasons['教師乙'].some(reason => reason.includes('全項同分')));
         assert.equal(reasons['教師丙'], undefined, 'a teacher who rated both trainees at one station is not flagged');
+        assert.deepEqual(result.copies, []);
+    }
+
+    // The same long passage in two trainees' forms is listed with its teacher; short stock lines are not.
+    {
+        const passage = '取栓的導管，雖知道導管擺放的地方，但還需再多熟悉名字';
+        const result = compareTeachers([
+            form({ studentName: '學員甲', teacherName: '教師丙', instrumentType: 'Angio', date: '2026-02-01', feedbackGood: passage, feedbackNeeds: '注意病人安全' }),
+            form({ studentName: '學員乙', teacherName: '教師丙', instrumentType: 'Angio', date: '2026-05-01', feedbackGood: `${passage}。`, feedbackNeeds: '注意病人安全' })
+        ]);
+        assert.equal(result.copies.length, 1);
+        assert.deepEqual(result.copies[0].students, ['學員甲', '學員乙']);
+        assert.deepEqual(result.copies[0].uses.map(use => [use.date, use.field]), [['2026-02-01', '表現良好'], ['2026-05-01', '表現良好']]);
+        const reasons = Object.fromEntries(result.calibration.map(item => [item.teacher, item.reasons]));
+        assert.ok(reasons['教師丙'].includes('相同回饋出現在不同學員 1 段'));
     }
 
     console.log('PASS: consistency checks for opportunity, feedback, scoring, score–comment and teacher comparison');
@@ -381,7 +462,7 @@
     };
     function Chart() { this.destroy = () => {}; }
     const context = vm.createContext({ document, console, window: {}, setTimeout, clearTimeout, alert() {}, Chart });
-    for (const file of ['import.js', 'analysis.js', 'relay.js', 'app.js']) {
+    for (const file of ['import.js', 'analysis.js', 'app.js']) {
         vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
     }
     const run = code => vm.runInContext(code, context);
@@ -390,7 +471,7 @@
     const fixture = [
         { ...base, type: 'Milestone', title: 'Milestone', instrumentType: 'CT', date: '2026-01-01', teacherName: '教師甲', milestoneLevels: levels('2') },
         { ...base, type: 'Milestone', title: 'Milestone', instrumentType: 'CT', date: '2026-02-01', teacherName: '教師乙', milestoneLevels: levels('4') },
-        { ...base, type: 'EPA', title: 'EPA1-電腦斷層', instrumentType: 'CT', date: '2026-02-15', teacherName: '教師乙', opaScores: { 1: '2b', 2: '2b', 3: '2b' } },
+        { ...base, type: 'EPA', title: 'EPA1-電腦斷層', instrumentType: 'CT', date: '2026-02-15', teacherName: '教師甲', opaScores: { 1: '2b', 2: '2b', 3: '2b' } },
         { ...base, type: 'EPA', title: 'EPA1-電腦斷層', instrumentType: 'CT', date: '2026-03-15', teacherName: '教師乙', opaScores: { 1: '4', 2: '4', 3: '4' } },
         { ...base, type: 'DOPS', title: 'DOPS-胸腹部', instrumentType: 'CT', date: '2026-02-02', teacherName: '教師乙', feedbackNeeds: '建議加強定位。' },
         { ...base, type: 'Milestone', title: 'Milestone', instrumentType: 'Angio', date: '2026-03-01', teacherName: '教師丙', milestoneLevels: levels('3') },
@@ -407,42 +488,140 @@
     const growthIndex = cards.findIndex(card => card.innerHTML.includes('成長總覽'));
     assert.ok(overviewIndex >= 0);
     assert.ok(growthIndex > overviewIndex, 'growth overview follows the overview page');
+    // 成長總覽 already draws Milestone and EPA per station, so their per-station chart pages are left out.
+    assert.ok(!cards.some(card => /歷次趨勢|最近一次信賴等級/.test(card.innerHTML)), 'no repeated Milestone / EPA trend pages');
+    assert.ok(!cards.some(card => card.innerHTML.includes('Milestone 核心能力成長')), 'no radar page either');
 
     const html = cards[growthIndex].innerHTML;
-    assert.match(html, /站別/);
-    assert.match(html, /Milestone 起→終/);
-    assert.match(html, /EPA OPA1–3 起→終/);
-    assert.match(html, /平均/);
-    assert.match(html, /Δ/);
-    assert.match(html, /達標.*12/);
-    assert.match(html, /跨 3a/);
-    assert.match(html, /核心能力 Δ/);
-    assert.match(html, /最近一次達標 12\/12 項/);
-    assert.match(html, /全項同分：Milestone 2 張/);
-    assert.doesNotMatch(html, /起點已在 3a 以上/, 'a 2b start is reported as a crossing, not as already above');
-    assert.match(html, /換教師/);
-    assert.match(html, /全項同分/);
-    assert.match(html, /持平：見 DOPS 建議/);
-    assert.match(html, /建議加強血管解剖判讀。/);
-    assert.match(html, /Milestone 每站重新起算，只比較同站內的變化；Milestone 與 EPA 等級意義不同，不合併計分。/);
-    assert.match(html, /growth-status/);
-    assert.match(html, /<details[^>]*>/);
-    // Charts: one EPA and one Milestone SVG, a column per station, light-to-dark attempts and the target line.
-    assert.equal((html.match(/<svg /g) || []).length, 2);
-    assert.match(html, /EPA 信賴等級（OPA1 檢查前準備、OPA2 執行檢查、OPA3 檢查後處置，各自比較）/);
+    assert.doesNotMatch(html, /詳細數據|growth-table/, 'the per-station table is backstage only');
+    // The per-station table lives on the 後台 consistency page.
+    run("createConsistencyPage('測試學員', fixture, 'qaGrid')");
+    const qaPage = nodes.qaGrid.children.map(card => card.innerHTML).join('');
+    assert.match(qaPage, /四、各站成長數據/);
+    assert.match(qaPage, /<details class="growth-details"><summary>詳細數據/, 'folded on the consistency page');
+    const details = run('growthDetailsHtml(computeStationGrowth(fixture))');
+    assert.match(details, /站別/);
+    assert.match(details, /Milestone 起→終/);
+    assert.match(details, /EPA OPA1–3 起→終/);
+    assert.match(details, /平均/);
+    assert.match(details, /Δ/);
+    assert.match(details, /達標.*12/);
+    assert.match(details, /跨 3a/);
+    assert.match(details, /核心能力 Δ/);
+    assert.match(details, /最近一次達標 12\/12 項/);
+    assert.match(details, /全項同分：Milestone 2 張/);
+    assert.doesNotMatch(details, /起點已在 3a 以上/, 'a 2b start is reported as a crossing, not as already above');
+    assert.match(details, /換教師/);
+    assert.match(details, /全項同分/);
+    assert.match(details, /持平：見 DOPS 建議/);
+    assert.match(details, /建議加強血管解剖判讀。/);
+    assert.match(html, /換站後從較低等級開始是預期中的/);
+    assert.match(html, /Milestone 多為各站共同的項目，所以整個訓練期連成一條/);
+    assert.match(details, /growth-status/);
+    // Charts: an EPA grid (one panel per OPA and station, never joined) and one Milestone curve for the
+    // whole training, with the five core competencies hidden until ticked.
+    assert.equal((html.match(/<svg /g) || []).length, 7, 'EPA grid, Milestone curve, and one sub-item chart per core');
+    const [epaSvg, milestoneSvg, ...itemSvgs] = html.match(/<svg [\s\S]*?<\/svg>/g);
+    assert.match(html, /EPA 信賴等級：各站、各 OPA 分開看/);
     assert.doesNotMatch(html, /最低者|最低項/, 'no lowest-OPA reading anywhere on the page');
-    assert.match(html, /class="growth-svg-empty">無 EPA</, 'a station without EPA shows one note, not three empty lanes');
-    assert.equal((html.match(/class="growth-svg-lane"[^>]*>OPA1</g) || []).length, 1, 'an OPA1 lane only in the station with EPA');
-    assert.match(html, />OPA3 剛達標</);
-    assert.match(html, /Milestone 平均等級（12 項平均）/);
+    assert.equal((epaSvg.match(/class="growth-svg-station"/g) || []).length, 1, 'only the station with EPA gets a column');
+    assert.equal((epaSvg.match(/class="growth-svg-badge"[^>]*>剛達標</g) || []).length, 3, 'one reading per OPA panel');
+    assert.equal((epaSvg.match(/<path /g) || []).length, 3, 'one line per panel, none across panels');
+    assert.match(epaSvg, /<title>換教師：教師甲 → 教師乙<\/title>/, 'the teacher change is marked inside the panel');
     assert.match(html, /需直接監督（2b 以下）/);
-    assert.match(html, /class="growth-svg-target">目標</);
-    assert.match(html, />CT</);
-    assert.match(html, />Angio</);
-    assert.match(html, /class="growth-svg-change">換教師</, 'the teacher change is marked inside the chart');
+    assert.match(html, /Milestone 整個訓練期（12 項平均，L2 → L3）/);
+    assert.match(milestoneSvg, />CT</);
+    assert.match(milestoneSvg, />Angio</);
+    assert.match(milestoneSvg, /stroke-dasharray="4 4"><title>換站 CT → Angio：-1<\/title>/, 'the station change is a dashed link');
+    assert.match(milestoneSvg, /class="growth-svg-target">目標</);
+    assert.match(milestoneSvg, /<g class="milestone-core">/);
+    assert.equal((milestoneSvg.match(/<title>[^<]*醫學影像知識 L/g) || []).length, 4, 'each competency has a point per form');
+    assert.match(html, /<figure class="growth-chart milestone-journey">/, 'the five competencies start hidden');
+    assert.match(html, /顯示 5 項核心能力/);
+    // The sub-items as lines, one chart per core competency, hidden until ticked.
+    assert.match(html, /<figure class="growth-chart milestone-items">/, 'the sub-items start hidden');
+    assert.match(html, /顯示 12 個細項/);
+    assert.equal(itemSvgs.length, 5);
+    assert.match(html, /<strong>醫學影像知識<\/strong><span><i[^>]*><\/i>放射診斷造影相關知識能力<\/span><span><i[^>]*><\/i>儀器品保與輻射安全<\/span>/, 'each chart names its sub-items');
+    assert.equal((itemSvgs[2].match(/<title>2026-01-01 /g) || []).length, 5, '病人照護核心 has five sub-item lines');
+    assert.match(itemSvgs[0], /stroke-dasharray="4 4"><title>換站 CT → Angio：放射診斷造影相關知識能力 L4 → L3<\/title>/, 'a station change is a dashed link per sub-item');
+    assert.match(itemSvgs[4], /責任擔當 L/);
     assert.match(html, new RegExp(`fill="${run('ATTEMPT_DARK_HEX')}"`, 'i'), 'the latest attempt uses the dark end of the ramp');
-    assert.match(html, /<details class="growth-details">/, 'the detail table is folded under the charts');
     console.log('PASS: growth report section, station table, flags, plateau details, and explanatory note');
+}
+
+// ===== Presentation mode: one page per screen =====
+{
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const path = require('node:path');
+
+    const classes = () => {
+        const set = new Set();
+        return { add: c => set.add(c), remove: c => set.delete(c), contains: c => set.has(c),
+            toggle(c, on = !set.has(c)) { if (on) set.add(c); else set.delete(c); return on; } };
+    };
+    const nodes = {};
+    const makeNode = () => ({
+        innerHTML: '', textContent: '', className: '', hidden: false, value: 'all', disabled: false,
+        children: [], dataset: {}, style: {}, classList: classes(), offsetHeight: 600, clientWidth: 1848, clientHeight: 900,
+        scrollHeight: 900, scrollTop: 0, addEventListener() {}, scrollTo() {}, scrollBy() {},
+        appendChild(node) { node.parentElement = this; this.children.push(node); },
+        insertBefore(node, ref) { node.parentElement = this; this.children.splice(Math.max(0, this.children.indexOf(ref)), 0, node); },
+        remove() {}, querySelectorAll() { return []; }, getContext() { return {}; }
+    });
+    const listeners = {};
+    const body = makeNode();
+    const document = {
+        body,
+        getElementById(id) { return nodes[id] ||= makeNode(); },
+        createElement: makeNode,
+        querySelectorAll() { return []; },
+        addEventListener(type, fn) { listeners[type] = fn; }
+    };
+    const context = vm.createContext({ document, console, window: {}, setTimeout, clearTimeout, alert() {}, Chart: function () { this.destroy = () => {}; } });
+    for (const file of ['import.js', 'analysis.js', 'app.js']) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
+    }
+    const run = code => vm.runInContext(code, context);
+    const grid = document.getElementById('chartGrid');
+    makeNode().appendChild(grid); // the scrolling container
+    for (let i = 0; i < 3; i++) {
+        const card = makeNode();
+        card.classList.add('chart-card');
+        card.offsetHeight = 400;
+        grid.appendChild(card);
+    }
+    run('getIncludedRecords = () => []');
+    run('togglePresentationMode(true)');
+    const current = () => grid.children.findIndex(card => card.classList.contains('present-current'));
+    assert.equal(current(), 0, 'the first page is shown');
+    assert.equal(grid.children.filter(card => card.classList.contains('present-current')).length, 1, 'one page at a time');
+    assert.equal(nodes.presentCounter.textContent, '1 / 3');
+    assert.equal(grid.children[0].style.zoom, String(1848 / 1200), 'a page that fits is enlarged to the screen width');
+    const press = key => listeners.keydown({ key, target: {}, preventDefault() {} });
+    press('ArrowRight');
+    assert.equal(current(), 1);
+    assert.equal(nodes.presentCounter.textContent, '2 / 3');
+    press('PageDown');
+    assert.equal(current(), 2, 'PageDown turns the page when there is nothing left to scroll');
+    assert.equal(nodes.presentNext.disabled, true);
+    press('ArrowRight');
+    assert.equal(current(), 2, 'stays on the last page');
+    press('Home');
+    assert.equal(current(), 0);
+    grid.children[1].offsetHeight = 640;
+    press('ArrowRight');
+    assert.equal(grid.children[1].style.zoom, String(900 / 640), 'a page slightly too tall shrinks a little to be seen whole');
+    press('Home');
+    grid.children[1].offsetHeight = 3000;
+    press('ArrowRight');
+    assert.equal(grid.children[1].style.zoom, String(1848 / 1200), 'a tall page keeps the screen width and scrolls');
+    press('Escape');
+    assert.equal(current(), -1, 'leaving restores the normal layout');
+    assert.equal(nodes.presentNav.hidden, true);
+    console.log('PASS: presentation mode shows one enlarged page at a time, with keys and buttons');
 }
 
 // ===== Consistency report pages =====
@@ -466,7 +645,7 @@
     };
     function Chart() { this.destroy = () => {}; }
     const context = vm.createContext({ document, console, window: {}, setTimeout, clearTimeout, alert() {}, Chart });
-    for (const file of ['import.js', 'analysis.js', 'relay.js', 'app.js']) {
+    for (const file of ['import.js', 'analysis.js', 'app.js']) {
         vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
     }
     const run = code => vm.runInContext(code, context);
@@ -512,6 +691,8 @@
     assert.match(page, /低等級但沒有改善建議/);
     assert.match(page, /這些是提醒，不代表判定/);
     assert.match(page, /DOPS 與 EPA 測的是不同的東西/);
+    assert.match(page, /回饋重複或空泛/);
+    assert.match(page, /不經過 AI/);
 
     // Ticking the code option replaces names with 教師 A, B, … in order of first appearance.
     nodes.qaAnonymize = { ...nodes.qaAnonymize, checked: true };
@@ -529,6 +710,7 @@
     assert.match(comparison[0], /建議優先校準的教師/);
     assert.match(comparison[0], /不同教師：無法區分學員或教師差異/);
     assert.match(comparison[0], /各教師的全項同分比例/);
+    assert.match(comparison[0], /相同回饋出現在不同學員/);
     assert.match(comparison[0], /平均高低不代表誰比較嚴/);
     assert.match(comparison[0], /教師丙/, 'the comparison names teachers by default');
 
