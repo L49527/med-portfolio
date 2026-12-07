@@ -1,20 +1,9 @@
 // Anonymous fixtures: missing student feedback, cumulative forms and CSV continuation.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-const nodes = {};
-const makeNode = () => ({ innerHTML: '', textContent: '', children: [], dataset: {},
-    classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {},
-    querySelectorAll() { return []; }, appendChild() {}, click() {} });
-const document = { getElementById(id) { return nodes[id] ||= makeNode(); },
-    createElement: makeNode, querySelectorAll() { return []; } };
+const { loadApp } = require('./harness.cjs');
 let exportedBlob;
-const context = vm.createContext({ document, console, window: {}, Blob,
-    URL: { createObjectURL(blob) { exportedBlob = blob; return 'blob:fixture'; }, revokeObjectURL() {} },
-    setTimeout() {}, alert() {} });
-for (const file of ['import.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
-const run = code => vm.runInContext(code, context);
+const { context, nodes, run } = loadApp({ globals: { Blob,
+    URL: { createObjectURL(blob) { exportedBlob = blob; return 'blob:fixture'; }, revokeObjectURL() {} } } });
 
 // A scored skills form must still appear when its student's own feedback is empty.
 for (const type of ['DOPS', 'Mini-CEX', 'CbD']) {

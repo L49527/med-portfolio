@@ -1,33 +1,12 @@
 // Anonymous fixtures for the exhibition/report charts, overview and feedback pages.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const path = require('node:path');
+const { loadApp, makeNode } = require('./harness.cjs');
 
-const nodes = {};
-const makeNode = () => ({
-    innerHTML: '', textContent: '', className: '', hidden: false, value: 'all', scrollTop: 0,
-    children: [], dataset: {},
-    classList: { add() {}, remove() {}, contains() { return false; } },
-    addEventListener() {},
-    appendChild(node) { node.parentNode = this; this.children.push(node); },
-    remove() { const list = this.parentNode?.children; if (list) list.splice(list.indexOf(this), 1); },
-    querySelectorAll() { return this.children; },
-    getContext() { return {}; }
-});
-const document = {
-    getElementById(id) { return nodes[id] ||= makeNode(); },
-    createElement: makeNode,
-    querySelectorAll() { return []; }
-};
 const configs = [];
 const alerts = [];
 function Chart(_ctx, config) { configs.push(config); this.destroy = () => {}; }
-const context = vm.createContext({ document, console, window: {}, setTimeout, clearTimeout, alert: message => alerts.push(message), Chart });
-for (const file of ['import.js', 'app.js']) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
-}
-const run = code => vm.runInContext(code, context);
+const { context, nodes, document, run } = loadApp({
+    globals: { setTimeout, clearTimeout, alert: message => alerts.push(message), Chart } });
 const hasChart = title => nodes.chartGrid.children.some(card => card.innerHTML.includes(title));
 const canvasCount = card => (card.innerHTML.match(/<canvas/g) || []).length;
 const chartTitled = title => {

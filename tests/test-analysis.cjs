@@ -236,7 +236,7 @@
 // ===== Consistency checks =====
 {
     const assert = require('node:assert/strict');
-    const { computeConsistency, compareTeachers, EXPECTED_COUNTS } = require('../analysis.js');
+    const { computeConsistency, compareTeachers, EXPECTED_COUNTS, isDiagnosticStation } = require('../analysis.js');
     const { TARGET_MILESTONES } = require('../analysis.js');
 
     const levels = value => Object.fromEntries(TARGET_MILESTONES.map(key => [key, value]));
@@ -267,13 +267,29 @@
         assert.equal(mri.status, '進行中');
     }
 
-    // Stations without a baseline are reported as such, and non-observation forms are not counted.
+    // Only the five 放射診斷 stations are checked: other stations get no row and no finding, and
+    // non-observation forms are not counted.
     {
         const [result] = computeConsistency([
-            form({ instrumentType: '心導管' }),
+            form({ instrumentType: '心導管', feedbackGood: '', feedbackNeeds: '' }),
+            form({ instrumentType: '放射治療', feedbackGood: '', feedbackNeeds: '' }),
             form({ type: '輔導紀錄', instrumentType: 'CT', feedbackGood: '', feedbackNeeds: '' })
         ]);
-        assert.deepEqual(result.opportunity.map(row => [row.station, row.status]), [['心導管', '無基準']]);
+        assert.deepEqual(result.opportunity, []);
+        assert.deepEqual(result.feedback, []);
+        assert.deepEqual(computeConsistency([form({ instrumentType: '核子醫學', feedbackGood: '' })]), [], 'a trainee with no diagnostic forms gets no result');
+        assert.deepEqual(['X-ray', '一般診斷攝影-第一季', '一般診斷攝影-第二季', 'CT', 'MRI', 'Angio', 'Mammo', 'BMD', '放射治療', '核子醫學'].map(isDiagnosticStation),
+            [true, true, true, true, true, true, true, false, false, false]);
+    }
+
+    // Text reused from another station still counts against the diagnostic form that repeats it.
+    {
+        const passage = '上檢查床前給予病患適時的衛教，檢查過程中告知切勿移動身體';
+        const [result] = computeConsistency([
+            form({ instrumentType: 'Special', type: 'Mini-CEX', date: '2026-01-01', feedbackGood: passage }),
+            form({ instrumentType: 'Angio', type: 'Mini-CEX', date: '2026-02-01', feedbackGood: passage })
+        ]);
+        assert.deepEqual(issues(result.feedback, '重複使用相同回饋').map(item => item.station), ['Angio']);
     }
 
     // Feedback: empty, generic-only, and praise-only forms; a short but specific suggestion is fine.
@@ -355,24 +371,128 @@
         assert.match(gap[0].detail, /L4 已達目標，EPA 各階段卻都仍需直接監督（OPA1 2b、OPA2 2a）/);
     }
 
-    // DOPS–EPA gaps: EPA jumps while DOPS stays flat; DOPS stays high while EPA is still at 3a.
+    // Growth readings: the target is 4 and 3a is the official minimum; each OPA reports where its latest
+    // level stands against both.
     {
-        const dops = (station, scores) => scores.map((score, i) => form({ instrumentType: station, date: `2026-0${i < 9 ? '1' : '2'}-${String((i % 9) + 1).padStart(2, '0')}`, scoreRaw: String(score) }));
+        const { computeStationGrowth } = require('../analysis.js');
+        const rows = computeStationGrowth([
+            form({ type: 'EPA', date: '2026-01-01', opaScores: { 1: '2b', 2: '2b', 3: '3a' } }),
+            form({ type: 'EPA', date: '2026-02-01', opaScores: { 1: '4', 2: '3c', 3: '2b' } })
+        ]);
+        const opa = rows[0].epa.opa;
+        assert.deepEqual(opa.map(item => item.target), [7, 7, 7]);
+        assert.deepEqual(opa.map(item => item.reach), ['達 4', '達 3a 未達 4', '未達 3a']);
+        assert.deepEqual(opa.map(item => item.status), ['剛達標', '進步中未達標', '持平或下降']);
+    }
+
+    // DOPS–EPA gaps: EPA jumps while DOPS stays flat; DOPS stays high while EPA is still below the
+    // official PGY minimum 3a, at every station. Being below the target 4 is not a contradiction.
+    {
+        const dops = (station, scores, student = '學員甲') => scores.map((score, i) => form({ studentName: student, instrumentType: station, date: `2026-0${i < 9 ? '1' : '2'}-${String((i % 9) + 1).padStart(2, '0')}`, scoreRaw: String(score) }));
         // OPA1 and OPA3 sit low on purpose: DOPS is set against OPA2 (執行檢查) only.
-        const epa = (station, date, score, teacher = '教師甲') => form({ instrumentType: station, type: 'EPA', date, teacherName: teacher, opaScores: { 1: '1', 2: score, 3: '1' } });
-        const [result] = computeConsistency([
+        const epa = (station, date, score, teacher = '教師甲', student = '學員甲') => form({ studentName: student, instrumentType: station, type: 'EPA', date, teacherName: teacher, opaScores: { 1: '1', 2: score, 3: '1' } });
+        const results = computeConsistency([
             ...dops('MRI', [76, 75, 77, 78, 77, 78]),
             epa('MRI', '2026-01-02', '2a', '教師甲'), epa('MRI', '2026-02-05', '3c', '教師乙'),
             ...dops('CT', [84, 85, 86, 86, 87, 86]),
-            epa('CT', '2026-01-02', '2b'), epa('CT', '2026-02-05', '3a'),
+            epa('CT', '2026-01-02', '2a'), epa('CT', '2026-02-05', '2b'),
+            ...dops('X-ray', [84, 85, 86, 86, 87, 86]),
+            epa('X-ray', '2026-01-02', '3b'), epa('X-ray', '2026-02-05', '3c'),
             // Both rise together: no finding.
             ...dops('Angio', [74, 78, 80, 84, 86, 88]),
-            epa('Angio', '2026-01-02', '3a'), epa('Angio', '2026-02-05', '4')
+            epa('Angio', '2026-01-02', '3a'), epa('Angio', '2026-02-05', '4'),
+            // CT at 3a has reached the minimum: no finding.
+            ...dops('CT', [84, 85, 86, 86, 87, 86], '學員乙'),
+            epa('CT', '2026-01-02', '2b', '教師甲', '學員乙'), epa('CT', '2026-02-05', '3a', '教師甲', '學員乙')
         ]);
+        const result = results.find(item => item.student === '學員甲');
+        const other = results.find(item => item.student === '學員乙');
         const gaps = issues(result.scoring, 'DOPS 與 EPA 落差');
         assert.deepEqual(gaps.map(item => item.station).sort(), ['CT', 'MRI']);
         assert.match(gaps.find(item => item.station === 'MRI').detail, /DOPS 平均 76 → 77.7（幾乎持平），EPA OPA2（執行檢查）卻從 2a 升到 3c；EPA 評分教師：教師甲→教師乙/);
-        assert.match(gaps.find(item => item.station === 'CT').detail, /DOPS 最後 3 張平均 86.3（偏高），最近一次 EPA OPA2（執行檢查）仍為 3a/);
+        assert.match(gaps.find(item => item.station === 'CT').detail, /DOPS 最後 3 張平均 86.3（偏高），最近一次 EPA OPA2（執行檢查）仍為 2b，未達 3a（公版 PGY 最低要求）/);
+        assert.equal(issues(other.scoring, 'DOPS 與 EPA 落差').length, 0);
+    }
+
+    // DOPS and Mini-CEX high at a finished station while OPA2 stays at 3a–3c: 3a/3b 明顯未放手,
+    // 3c 接近獨立. A station still running, too few Mini-CEX, or OPA2 at 4 gives no finding.
+    {
+        const station = (name, student, opa2, { start = 1, miniCex = [86, 87, 88], dopsScores = [85, 86, 87] } = {}) => [
+            ...dopsScores.map((score, i) => form({ studentName: student, instrumentType: name, type: 'DOPS', date: `2026-0${start}-0${i + 1}`, scoreRaw: String(score) })),
+            ...miniCex.map((score, i) => form({ studentName: student, instrumentType: name, type: 'Mini-CEX', date: `2026-0${start}-1${i}`, scoreRaw: String(score) })),
+            form({ studentName: student, instrumentType: name, type: 'EPA', date: `2026-0${start}-20`, opaScores: { 1: '3b', 2: opa2, 3: '3b' } })
+        ];
+        const results = computeConsistency([
+            ...station('CT', '學員甲', '3a', { start: 1 }),
+            ...station('MRI', '學員甲', '3c', { start: 3 }),
+            ...station('Angio', '學員甲', '4', { start: 5 }),
+            // Running: the last form is within 30 days of the trainee's newest record.
+            ...station('Mammo', '學員甲', '3b', { start: 6 }),
+            ...station('CT', '學員乙', '3b', { start: 1, miniCex: [90] }),
+            ...station('MRI', '學員乙', '3b', { start: 3, miniCex: [84, 84, 84] }),
+            form({ studentName: '學員乙', instrumentType: 'Angio', type: 'DOPS', date: '2026-06-01', scoreRaw: '80' })
+        ]);
+        const mine = issues(results.find(item => item.student === '學員甲').scoring, 'DOPS、Mini-CEX 高分但未放手');
+        assert.deepEqual(mine.map(item => [item.station, item.detail.split('：')[0]]), [['CT', '明顯未放手'], ['MRI', '接近獨立']]);
+        assert.match(mine[0].detail, /DOPS 最後 3 張平均 86、Mini-CEX 最後 3 張平均 87，最後一次 EPA OPA2（執行檢查）為 3a，未達目標 4/);
+        assert.equal(issues(results.find(item => item.student === '學員乙').scoring, 'DOPS、Mini-CEX 高分但未放手').length, 0);
+    }
+
+    // A 3c or higher OPA whose comment says steps are sometimes missed; 「不會漏」 is praise.
+    {
+        const [result] = computeConsistency([
+            form({ type: 'EPA', date: '2026-01-01', opaScores: { 1: '3c', 2: '4', 3: '3b' },
+                opaFeedbacks: { 1: '環境清潔有時候會疏漏', 2: '細節都不會漏掉', 3: '偶爾忘記歸位' } })
+        ]);
+        const slips = issues(result.comment, '高等級但評語指出有時會遺漏');
+        assert.equal(slips.length, 1);
+        assert.match(slips[0].detail, /OPA1（檢查前準備）為 3c，評語寫「有時候會疏漏」/);
+    }
+
+    // By teacher: listed findings grouped into four kinds, plus habits counted per teacher.
+    {
+        const { computeTeacherReview } = require('../analysis.js');
+        const praise = '擺位熟練，能獨立完成檢查流程與衛教';
+        const review = computeTeacherReview([
+            // 教師甲: the same long OPA comment for two trainees at different levels.
+            form({ studentName: '學員甲', teacherName: '教師甲', type: 'EPA', date: '2026-01-05', opaScores: { 1: '3a', 2: '3a', 3: '3a' }, opaFeedbacks: { 1: '能確認醫囑與病人辨識，說明檢查流程清楚', 2: '', 3: '' } }),
+            form({ studentName: '學員乙', teacherName: '教師甲', type: 'EPA', date: '2026-01-06', opaScores: { 1: '3c', 2: '3a', 3: '3a' }, opaFeedbacks: { 1: '能確認醫囑與病人辨識，說明檢查流程清楚', 2: '', 3: '' } }),
+            // 教師乙: same-day DOPS and Mini-CEX with the same text and score; a low score with praise.
+            form({ studentName: '學員甲', teacherName: '教師乙', type: 'DOPS', date: '2026-01-10', scoreRaw: '80', feedbackGood: '表現良好，態度積極' }),
+            form({ studentName: '學員甲', teacherName: '教師乙', type: 'Mini-CEX', date: '2026-01-10', scoreRaw: '80', feedbackGood: '表現良好，態度積極' }),
+            form({ studentName: '學員甲', teacherName: '教師乙', type: 'DOPS', title: 'DOPS-學中', date: '2026-01-12', scoreRaw: '72', feedbackGood: praise }),
+            form({ studentName: '學員甲', teacherName: '教師乙', type: 'DOPS', title: 'DOPS-學前', date: '2026-01-13', scoreRaw: '72', feedbackGood: praise }),
+            // 教師丙: Milestone L2 and EPA 3b within a week; and a 3c comment with supervision words.
+            form({ studentName: '學員乙', teacherName: '教師丙', instrumentType: 'MRI', type: 'Milestone', date: '2026-02-01', milestoneLevels: Object.fromEntries(TARGET_MILESTONES.map(name => [name, 2])) }),
+            form({ studentName: '學員乙', teacherName: '教師丙', instrumentType: 'MRI', type: 'EPA', date: '2026-02-05', opaScores: { 1: '3b', 2: '3c', 3: '3b' }, opaFeedbacks: { 1: '', 2: '仍需協助', 3: '' } }),
+            // Not checked: outside the five diagnostic stations.
+            form({ studentName: '學員乙', teacherName: '教師丁', instrumentType: '放射治療', type: 'DOPS', date: '2026-02-06', scoreRaw: '70', feedbackGood: praise })
+        ]);
+        const by = name => review.teachers.find(row => row.teacher === name);
+        assert.equal(by('教師甲').habits.sameText.length, 1);
+        assert.deepEqual(by('教師甲').habits.sameText[0].uses.map(use => use.rating), ['OPA1 3a', 'OPA1 3c']);
+        assert.deepEqual(by('教師乙').habits.sameDay.map(pair => [pair.sameScore, pair.sameText]), [[true, true]]);
+        assert.deepEqual(by('教師乙').habits.lowPraise.map(item => item.date), ['2026-01-12'], '學前 forms are left out');
+        assert.equal(by('教師丙').habits.milestoneEpa.length, 1);
+        assert.equal(by('教師丙').categories.comment, 1);
+        assert.equal(by('教師丙').findings[0].student, '學員乙');
+        assert.equal(by('教師丁'), undefined);
+        assert.deepEqual(review.categories.map(item => item.label), ['評語與等級不符', '不同評量互相矛盾', 'Milestone 全項同分', '換教師或換站時等級跳動']);
+        assert.equal(review.teachers[0].teacher, '教師丙', 'teachers with listed findings come first');
+
+        // Grids and heat map: station columns in the official order; the last OPA2 per station.
+        assert.deepEqual(review.releaseMatrix.stations, ['CT', 'MRI']);
+        const second = review.releaseMatrix.rows.find(row => row.student === '學員乙');
+        assert.equal(second.cells.MRI.label, '3c');
+        assert.equal(second.cells.MRI.teacher, '教師丙');
+        assert.equal(second.cells.CT.label, '3a');
+        assert.deepEqual(review.opportunityMatrix.stations, ['CT', 'MRI']);
+        assert.equal(review.opportunityMatrix.rows.find(row => row.student === '學員甲').cells.MRI, null);
+        assert.equal(typeof review.opportunityMatrix.rows[0].cells.CT.ratio, 'number');
+        assert.deepEqual(review.heatmapColumns.map(column => column.label).slice(-3), ['回饋空白', '回饋空泛', '回饋重複']);
+        const heat = review.heatmap.find(row => row.teacher === '教師丙');
+        assert.equal(heat.values.comment, 50, '1 finding on 2 forms is 50 per 100');
+        assert.equal(review.heatmap.find(row => row.teacher === '教師丁'), undefined);
     }
 
     // Too few DOPS or a single EPA gives no DOPS–EPA comparison.
@@ -390,11 +510,65 @@
     {
         const [result] = computeConsistency([
             form({ type: 'EPA', date: '2026-01-01', feedbackNeeds: '', opaScores: { 1: '4', 2: '3c', 3: '2b' },
-                opaFeedbacks: { 1: '擺位時仍需在旁指導', 2: '至 PACS 檢查有無遺漏', 3: '' } })
+                opaFeedbacks: { 1: '擺位時仍需協助', 2: '至 PACS 檢查有無遺漏', 3: '' } })
         ]);
         assert.deepEqual(result.comment.map(item => item.issue), ['高等級但評語指出仍需監督', '低等級但沒有改善建議']);
-        assert.match(result.comment[0].detail, /OPA1（檢查前準備）為 4，評語寫「需在旁/);
+        assert.match(result.comment[0].detail, /OPA1（檢查前準備）為 4，評語寫「需協助/);
         assert.match(result.comment[1].detail, /OPA3（檢查後處置）為 2b/);
+    }
+
+    // Level wording from the official scale: only other levels' wording is raised (lower than the level
+    // given, or two levels and more above it); mixed wording, the level's own wording and future
+    // sentences are not.
+    {
+        const [result] = computeConsistency([
+            form({ type: 'EPA', date: '2026-01-01', opaScores: { 1: '3b', 2: '3c', 3: '3c' },
+                opaFeedbacks: { 1: '偶爾有漏，需要逐項確認。', 2: '學生在指導下能完成各部位檢查', 3: '影像後處理僅需重點確認' } }),
+            form({ type: 'EPA', date: '2026-01-02', opaScores: { 1: '2a', 2: '2b', 3: '3a' },
+                opaFeedbacks: { 1: '已可以獨立確認基本資料', 2: '仍須教師監督，適時協助', 3: '大部分常規的檢查都可獨力完成' } }),
+            form({ type: 'EPA', date: '2026-01-03', opaScores: { 1: '3b', 2: '5', 3: '3a' },
+                opaFeedbacks: { 1: '常規檢查可以獨立作業，少見檢查需逐項確認，整體而言重點確認', 2: '核心實務優異。以期在獨立作業與教學時更全面', 3: '尚無法獨立完成擺位' } })
+        ]);
+        const below = issues(result.comment, '評語用語低於所給等級');
+        const above = issues(result.comment, '評語用語高於所給等級');
+        assert.deepEqual(below.map(item => item.detail.slice(0, 18)), [
+            'OPA1（檢查前準備）為 3b，評語寫「逐項確', 'OPA2（執行檢查）為 3c，評語寫「在指導下」', 'OPA3（檢查後處置）為 3c，評語寫「重點確'
+        ].map(text => text.slice(0, 18)));
+        assert.match(below[0].detail, /「逐項確認」（3a）/);
+        assert.match(below[1].detail, /「在指導下」（2a–2b）/);
+        assert.deepEqual(above.map(item => item.date), ['2026-01-02', '2026-01-02']);
+        assert.match(above[0].detail, /OPA1（檢查前準備）為 2a，評語寫「獨立確認」（4）/);
+        assert.match(above[1].detail, /OPA3（檢查後處置）為 3a，評語寫「獨力完成」（4）/);
+        // 「在指導下」 at 3c is raised once, as level wording, not again as 「仍需監督」.
+        assert.equal(issues(result.comment, '高等級但評語指出仍需監督').length, 0);
+    }
+
+    // 「適時協助病人」「在旁協助醫師」 describe the trainee helping someone, not the level; 「在老師指導下」
+    // counts like 「在教師指導下」.
+    {
+        const [result] = computeConsistency([
+            form({ type: 'EPA', date: '2026-01-01', opaScores: { 1: '3a', 2: '3c', 3: '3b' },
+                opaFeedbacks: { 1: '有適時協助病人上下檢查台', 2: '在老師指導下完成檢查', 3: '能在旁協助醫師完成穿刺' } })
+        ]);
+        const below = issues(result.comment, '評語用語低於所給等級');
+        assert.equal(below.length, 1);
+        assert.match(below[0].detail, /OPA2（執行檢查）為 3c，評語寫「在老師指導下」（2a–2b）/);
+    }
+
+    // A DOPS or Mini-CEX score whose comment says the procedure has not been done; CbD discusses a case
+    // and is not checked, nor is a form without a score.
+    {
+        const [result] = computeConsistency([
+            form({ scoreRaw: '73', feedbackNeeds: '儀器操作端還未開始操作，需再熟悉操作流程' }),
+            form({ type: 'Mini-CEX', scoreRaw: '73', date: '2026-01-02', feedbackNeeds: '因還未實際操作，臨床操作還需再熟練' }),
+            form({ type: 'CbD', scoreRaw: '80', date: '2026-01-03', feedbackNeeds: '尚未操作過此檢查' }),
+            form({ scoreRaw: '', date: '2026-01-04', feedbackNeeds: '還未操作' })
+        ]);
+        const notDone = issues(result.comment, '有分數但評語說未實際操作');
+        assert.deepEqual(notDone.map(item => item.type), ['DOPS', 'Mini-CEX']);
+        assert.match(notDone[0].detail, /^73 分，建議加強寫「還未開始操作」/);
+        assert.match(notDone[1].detail, /「還未實際操作」/);
+        assert.match(notDone[0].detail, /NA 不足以評量/);
     }
 
     // Cross-student comparison: needs two trainees; flags different-teacher stations and high uniform rates.
@@ -516,6 +690,7 @@
     assert.match(details, /持平：見 DOPS 建議/);
     assert.match(details, /建議加強血管解剖判讀。/);
     assert.match(html, /換站後從較低等級開始是預期中的/);
+    assert.match(html, /公版 PGY 最低要求 3a/, 'the 3a minimum is drawn as a second reference line');
     assert.match(html, /Milestone 多為各站共同的項目，所以整個訓練期連成一條/);
     assert.match(details, /growth-status/);
     // Charts: an EPA grid (one panel per OPA and station, never joined) and one Milestone curve for the
@@ -653,7 +828,7 @@
     const epa = (student, teacher, date, score, extra = {}) => ({ ...base, studentName: student, teacherName: teacher, type: 'EPA', title: 'EPA1-電腦斷層', instrumentType: 'CT', date, opaScores: { 1: score, 2: score, 3: score }, ...extra });
     const one = [
         epa('學員甲', '教師甲', '2026-01-01', '2b'),
-        epa('學員甲', '教師乙', '2026-02-01', '3c', { opaFeedbacks: { 1: '仍需在旁指導', 2: '', 3: '' } }),
+        epa('學員甲', '教師乙', '2026-02-01', '3c', { opaFeedbacks: { 1: '仍需協助', 2: '', 3: '' } }),
         { ...base, studentName: '學員甲', teacherName: '教師乙', type: 'DOPS', title: 'DOPS-胸腹部', instrumentType: 'CT', date: '2026-02-02', feedbackGood: '', feedbackNeeds: '' }
     ];
     const pages = id => (nodes[id]?.children || []).map(card => card.innerHTML);
@@ -675,20 +850,35 @@
     assert.ok(pages('chartGrid').some(html => html.includes('成長總覽')));
     assert.ok(!pages('chartGrid').some(html => html.includes('一致性檢查') || html.includes('跨學員教師評分比較')));
 
-    // One trainee in the 教學品質檢查 view: teachers shown by name by default; no comparison page.
+    // One trainee in the 教學品質檢查 view: the by-teacher page first, then the trainee card; teachers
+    // shown by name by default; no comparison page.
     renderQa();
     let cards = pages('qaGrid');
-    assert.equal(cards.length, 1);
-    const page = cards[0];
+    assert.equal(cards.length, 2);
+    assert.match(cards[0], /依教師檢視（1 位學員）/);
+    assert.match(cards[0], /teacher-review-chart/);
+    assert.match(cards[0], /id="teacher-review-0"/);
+    assert.match(cards[0], /只看：/);
+    assert.match(cards[0], /放手程度：各站最後一次 EPA 的 OPA2/);
+    assert.match(cards[0], /教學機會：各站表單完成度/);
+    assert.match(cards[0], /class="matrix-table heat-table"/);
+    const page = cards[1];
     assert.match(page, /【學員甲】一致性檢查/);
     assert.match(page, /教學機會缺漏/);
     assert.match(page, /一、教學機會/);
     assert.match(page, /consistency-short/, 'counts below the baseline are highlighted');
+    assert.match(page, /class="count-bar"/, 'counts are drawn as progress bars');
+    assert.match(page, /問題時間軸/);
+    assert.match(page, /class="timeline-dot[^"]*"[^>]*onclick="showTimelineCluster\(\d+\)"/);
+    assert.match(page, /<details class="qa-page-fold">/, 'trainee cards start folded');
+    assert.match(page, /id="timeline-detail-\d+" hidden/);
+    assert.match(page, /class="timeline-band"[^>]*>CT</);
     assert.match(page, /無回饋/);
     assert.match(page, /換教師時等級跳升/);
     assert.match(page, /OPA1 2b → 3c.*：教師甲（2026-01-01）→ 教師乙（2026-02-01）/, 'teachers are named by default');
     assert.match(page, /高等級但評語指出仍需監督/);
     assert.match(page, /低等級但沒有改善建議/);
+    assert.match(page, /公版用語/);
     assert.match(page, /這些是提醒，不代表判定/);
     assert.match(page, /DOPS 與 EPA 測的是不同的東西/);
     assert.match(page, /回饋重複或空泛/);
@@ -697,8 +887,8 @@
     // Ticking the code option replaces names with 教師 A, B, … in order of first appearance.
     nodes.qaAnonymize = { ...nodes.qaAnonymize, checked: true };
     renderQa();
-    assert.match(pages('qaGrid')[0], /：教師 A（2026-01-01）→ 教師 B（2026-02-01）/);
-    assert.doesNotMatch(pages('qaGrid')[0], /教師甲|教師乙/);
+    assert.match(pages('qaGrid')[1], /：教師 A（2026-01-01）→ 教師 B（2026-02-01）/);
+    assert.doesNotMatch(pages('qaGrid').join(''), /教師甲|教師乙/);
     nodes.qaAnonymize.checked = false;
 
     // Two trainees: one comparison page with the calibration list and the per-teacher table.
@@ -706,11 +896,19 @@
     renderQa();
     cards = pages('qaGrid');
     const comparison = cards.filter(html => html.includes('跨學員教師評分比較'));
+    assert.equal(nodes.qaNav.hidden, false, 'the jump bar appears when there are several pages');
+    assert.match(nodes.qaNav.innerHTML, /依教師檢視.*學員乙.*學員甲.*跨學員比較/);
+    assert.match(cards[0], /onclick="return openTeacherReview\(0\)"/);
+    assert.match(nodes.qaNav.innerHTML, /onclick="return openQaPage\(1\)"/);
+    assert.match(cards[0], /class="qa-student-link" data-student="學員甲"/);
+    assert.doesNotMatch(cards[0], /teacher-review-block"[^>]*open/, 'teacher sections start closed');
     assert.equal(comparison.length, 1);
     assert.match(comparison[0], /建議優先校準的教師/);
     assert.match(comparison[0], /不同教師：無法區分學員或教師差異/);
     assert.match(comparison[0], /各教師的全項同分比例/);
-    assert.match(comparison[0], /相同回饋出現在不同學員/);
+    assert.match(run("uniformRateBarsHtml([{ teacher: '教師甲', milestoneForms: 4, uniform: 2, uniformRate: 0.5 }, { teacher: '教師乙', milestoneForms: 2, uniform: 2, uniformRate: 1 }])"),
+        /50%（2\/4 張）・列入校準建議.*100%（2\/2 張）<\/span>/s, 'only 4 or more forms at 50% are flagged');
+    assert.doesNotMatch(comparison[0], /相同回饋出現在不同學員/, 'cross-trainee copies moved to the by-teacher page');
     assert.match(comparison[0], /平均高低不代表誰比較嚴/);
     assert.match(comparison[0], /教師丙/, 'the comparison names teachers by default');
 

@@ -26,7 +26,19 @@
         'X-ray': '一般攝影',
         '一般診斷攝影-第一季': '一般攝影'
     });
+    // EPA: the programme expects a PGY to finish able to work alone (4 = 7 on the OPA scale); the
+    // official 放射診斷組 EPAs set 3a (4) as the PGY minimum, kept as a second reference. Targets
+    // passed in options still take precedence over the default.
     const DEFAULT_TARGETS = Object.freeze({ milestone: 4, epa: 7 });
+    const EPA_MINIMUM = 4;
+    const EPA_LEVEL_NAMES = Object.freeze({ 1: '1', 2: '2a', 3: '2b', 4: '3a', 5: '3b', 6: '3c', 7: '4', 8: '5' });
+    // Where the latest level stands against the official minimum and the programme target.
+    function epaReach(last, target) {
+        if (last === null || last === undefined || target === null || target === undefined) return null;
+        if (last >= target) return `達 ${EPA_LEVEL_NAMES[target]}`;
+        if (last >= EPA_MINIMUM) return `達 3a 未達 ${EPA_LEVEL_NAMES[target]}`;
+        return '未達 3a';
+    }
     // Only direct-observation forms describe a rotation. Counselling notes, surveys, written tests and
     // single-station exams carry other people's names and other dates, so they never set a station's
     // period or teachers. Rows exist only where Milestone or EPA can be compared.
@@ -60,6 +72,10 @@
         return null;
     };
     const stationName = value => STATION_ALIASES[text(value)] || text(value);
+    // The consistency tool checks the five 放射診斷 rotations only (一般攝影 includes its second
+    // quarter): the targets and level readings were confirmed for these, not for 放射治療 or 核醫.
+    const DIAGNOSTIC_STATIONS = Object.freeze(['一般攝影', '一般診斷攝影-第二季', 'CT', 'MRI', 'Angio', 'Mammo']);
+    const isDiagnosticStation = value => DIAGNOSTIC_STATIONS.includes(stationName(value));
     const sameValue = values => values.length > 0 && values.every(value => value !== null && value === values[0]);
 
     function recordType(record) {
@@ -168,7 +184,8 @@
                     startedAbove,
                     crossedAt: crossedIndex < 0 ? null : { index: rated[crossedIndex].form + 1, date: list[rated[crossedIndex].form].date },
                     target,
-                    status: series.length ? describeChange(series, target) : '未評'
+                    status: series.length ? describeChange(series, target) : '未評',
+                    reach: series.length ? epaReach(series[series.length - 1], target) : null
                 };
             }),
             count: list.length
@@ -326,14 +343,14 @@
 
     // Shared with the consistency checks below so both read stations, form types and levels the same way.
     const helpers = {
-        text, average, validDate, stationName, recordType, milestoneLevels, opaLevels, targetFor,
-        OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, DEFAULT_TARGETS, OPA_STAGES, computeMilestoneJourney
+        text, average, validDate, stationName, isDiagnosticStation, DIAGNOSTIC_ORDER: DIAGNOSTIC_STATIONS, recordType, milestoneLevels, opaLevels, targetFor,
+        OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, DEFAULT_TARGETS, EPA_MINIMUM, OPA_STAGES, computeMilestoneJourney
     };
-    return { computeStationGrowth, computeMilestoneJourney, MILESTONE_STATION_DROP, STATION_ALIASES, TARGET_MILESTONES, CORE_COMPETENCIES, CORE_MAP, OPA_VALUE_MAP, OPA_STAGES, helpers };
+    return { computeStationGrowth, computeMilestoneJourney, MILESTONE_STATION_DROP, STATION_ALIASES, DIAGNOSTIC_STATIONS, isDiagnosticStation, TARGET_MILESTONES, CORE_COMPETENCIES, CORE_MAP, OPA_VALUE_MAP, OPA_STAGES, helpers };
 })();
     const consistency = (function createConsistencyApi(h, computeStationGrowth) {
-    const { text, average, validDate, stationName, recordType, milestoneLevels, opaLevels, targetFor,
-        OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, OPA_STAGES, computeMilestoneJourney } = h;
+    const { text, average, validDate, stationName, isDiagnosticStation, DIAGNOSTIC_ORDER, recordType, milestoneLevels, opaLevels, targetFor,
+        OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, EPA_MINIMUM, OPA_STAGES, computeMilestoneJourney } = h;
 
     // Minimum forms per completed rotation, read off two complete trainees' records (2025–2026).
     // Edit here when the department confirms its own list.
@@ -358,6 +375,33 @@
     // out because feedback uses them to describe checks (「檢查有無遺漏」).
     const NEEDS_SUPERVISION = /需(?:要)?(?:協助|提醒|在旁|指導)|在旁(?:指導|協助)|無法獨立|尚無法|不熟(?:悉|練)|尚不熟|不夠熟/;
     const OPA_LABEL = { 1: '1', 2: '2a', 3: '2b', 4: '3a', 5: '3b', 6: '3c', 7: '4', 8: '5' };
+    // The wording of each level in the official 放射診斷組 EPA scale (1 僅隨側觀察 … 5 可執行教學), as
+    // teachers write it in OPA comments, with the levels it describes (2a = 2, … 5 = 8). 「教師監督」 and
+    // 「在旁指導」 cover both 2a and 2b. A comment that uses only wording of other levels does not
+    // explain the level given; one that mixes wording of the level given with others describes items of
+    // the task one by one and is left alone, since the form rates the whole task once.
+    const LEVEL_WORDING = [
+        { min: 1, max: 1, pattern: /隨[側旁]觀察/ },
+        { min: 2, max: 2, pattern: /共同完成/ },
+        // 「適時協助病人上下檢查台」 is the trainee helping a patient, not a teacher helping the trainee.
+        { min: 3, max: 3, pattern: /適時協助(?!病|患|家屬|受檢|醫師|護理)/ },
+        { min: 2, max: 3, pattern: /(?:教師|導師|老師)監督|在旁(?:指導|協助(?!病|患|家屬|受檢|醫師|護理))|(?:在|於)(?:教師|導師|老師)?(?:的)?指導下|需(?:要)?指導/ },
+        { min: 4, max: 4, pattern: /逐項確認/ },
+        { min: 5, max: 5, pattern: /重點確認/ },
+        { min: 6, max: 6, pattern: /(?:無須|無需|不需|不用)確認/ },
+        { min: 7, max: 7, pattern: /(?<!無法|不能|未能)獨[立力](?:完成|執行|操作|作業|確認|擺位|判斷|處理|上下|衛教)|已能自行/ },
+        { min: 8, max: 8, pattern: /執行教學|指導他人/ }
+    ];
+    // Sentences about the future (「以期在獨立作業與教學時…」) say where the trainee is heading, not
+    // what the level given describes.
+    const FUTURE_SENTENCE = /以期|期許|希望|未來|將來|潛力/;
+    // DOPS and Mini-CEX observe a procedure being done; a comment saying it has not been done yet means
+    // the score did not come from observing it (the official form offers 「NA 不足以評量」 for this).
+    const NOT_PERFORMED = /(?:還|尚)未(?:開始)?(?:實際)?操作|未實際操作|沒有實際操作|未曾操作/;
+    const OBSERVED_PROCEDURE_TYPES = new Set(['DOPS', 'Mini-CEX']);
+    // 3c means no checking is needed afterwards; a comment saying steps are sometimes missed says
+    // they still are. 「不會漏」「無疏漏」 are praise and are left out.
+    const OCCASIONAL_SLIP = /(?<!不)(?<!無)(?:有時(?:候)?|偶[而爾]|忙起來|常常?)(?:會)?(?:忘記|疏漏|漏掉?|疏忽)/;
     // A whole field made of one stock phrase (「注意病人安全」「儀器操作熟練」) names an area but says
     // nothing the trainee did. Matched on the field with punctuation and spaces removed.
     const GENERIC_PHRASE = /^(?:開始|請|宜|可|可以|需|要)?多?(?:注意|落實|確實|加強|練習|熟悉|執行|重視)*(?:病人安全|儀器操作|影像品質|三讀五對|檢查流程|操作流暢度|流暢度|學習態度|學習狀態|態度)(?:熟練|良好|佳|很好|可以更流暢|更流暢|要注意|確認)?$/;
@@ -387,9 +431,11 @@
         window: 3,          // DOPS forms averaged at each end of the station
         flatDops: 3,        // DOPS change below this many points counts as flat
         epaJump: 3,         // EPA rise of this many steps or more (e.g. 2b → 3c) counts as a big jump
-        highDops: 85,       // DOPS average at or above this counts as high
-        lowEpa: 4           // latest OPA2 at or below 3a counts as still near the supervision line
+        highDops: 85        // DOPS average at or above this counts as high; set against the 3a minimum
     });
+    // A finished station where DOPS and Mini-CEX both stayed high but the last OPA2 was still 3a–3c:
+    // the teachers saw good examinations yet did not let the trainee work alone (the target is 4).
+    const RELEASE = Object.freeze({ window: 3, minDops: 3, minMiniCex: 2, high: 85, from: 4, to: 6 });
 
     const days = (from, to) => (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000;
     const opaLabel = value => (value === null || value === undefined ? '—' : OPA_LABEL[value] || String(value));
@@ -407,7 +453,10 @@
         return value === null || value === 0 ? null : value;
     };
 
-    function prepare(records) {
+    // Only the diagnostic stations are checked; allStations keeps the rest so a diagnostic form can
+    // still be matched against text reused from another station, and so a station is not judged as
+    // still running while the trainee has already moved on to 放射治療 or 核醫.
+    function prepare(records, allStations = false) {
         return (Array.isArray(records) ? records : [])
             .map((record, index) => ({ record, index }))
             .filter(({ record }) => record && validDate(record.date))
@@ -420,7 +469,7 @@
                 kind: recordType(record),
                 teacherName: text(record.teacherName) || '未註明'
             }))
-            .filter(record => record.student && record.station);
+            .filter(record => record.student && record.station && (allStations || isDiagnosticStation(record.station)));
     }
 
     function finding(record, issue, detail, severity = 'review') {
@@ -568,7 +617,7 @@
     }
 
     /* 2. Internal scoring contradictions */
-    function scoringFor(records) {
+    function scoringFor(records, latestDate) {
         const findings = [];
         const assessed = records.filter(record => ASSESSOR_TYPES.has(record.kind));
         assessed.forEach(record => {
@@ -621,6 +670,7 @@
             }
         });
         findings.push(...dopsEpaGaps(records));
+        findings.push(...releaseGaps(records, latestDate));
 
         // Milestone items are mostly shared, so a station change should cost a little, not a level or
         // more. A large dip suggests the new station's teacher reads Milestone as a station-specific scale.
@@ -654,15 +704,48 @@
                 findings.push(finding(last.record, 'DOPS 與 EPA 落差',
                     `DOPS 平均 ${firstDops} → ${lastDops}（幾乎持平），EPA ${opaName(2)}卻從 ${opaLabel(first.level)} 升到 ${opaLabel(last.level)}${teacherText}`));
             }
-            if (lastDops >= DOPS_EPA.highDops && last.level <= DOPS_EPA.lowEpa) {
+            if (lastDops >= DOPS_EPA.highDops && last.level < EPA_MINIMUM) {
                 findings.push(finding(last.record, 'DOPS 與 EPA 落差',
-                    `DOPS 最後 ${DOPS_EPA.window} 張平均 ${lastDops}（偏高），最近一次 EPA ${opaName(2)}仍為 ${opaLabel(last.level)}，可詢問教師執行檢查時是哪個環節還不放手`));
+                    `DOPS 最後 ${DOPS_EPA.window} 張平均 ${lastDops}（偏高），最近一次 EPA ${opaName(2)}仍為 ${opaLabel(last.level)}，未達 3a（公版 PGY 最低要求），可詢問教師執行檢查時是哪個環節還要直接監督`));
             }
         });
         return findings;
     }
 
-    /* 3. Score–comment contradictions (EPA, where each OPA has its own comment) */
+    // Finished stations only: the last form is more than IN_PROGRESS_DAYS before the trainee's newest
+    // record, with enough DOPS and Mini-CEX to average.
+    function releaseGaps(records, latestDate) {
+        const findings = [];
+        [...new Set(records.map(record => record.station))].forEach(station => {
+            const list = records.filter(record => record.station === station);
+            if (!latestDate || days(list[list.length - 1].date, latestDate) <= IN_PROGRESS_DAYS) return;
+            const scores = kind => list.filter(record => record.kind === kind).map(dopsScore).filter(value => value !== null);
+            const dops = scores('DOPS');
+            const miniCex = scores('Mini-CEX');
+            if (dops.length < RELEASE.minDops || miniCex.length < RELEASE.minMiniCex) return;
+            const epa = list.filter(record => record.kind === 'EPA' && ratedOpa(record, 2) !== null);
+            if (!epa.length) return;
+            const last = epa[epa.length - 1];
+            const level = ratedOpa(last, 2);
+            const dopsMean = mean(dops.slice(-RELEASE.window));
+            const miniCexMean = mean(miniCex.slice(-RELEASE.window));
+            if (dopsMean < RELEASE.high || miniCexMean < RELEASE.high || level < RELEASE.from || level > RELEASE.to) return;
+            const grade = level === RELEASE.to ? '接近獨立' : '明顯未放手';
+            findings.push(finding(last, 'DOPS、Mini-CEX 高分但未放手',
+                `${grade}：本站已結束，DOPS 最後 ${Math.min(RELEASE.window, dops.length)} 張平均 ${dopsMean}、Mini-CEX 最後 ${Math.min(RELEASE.window, miniCex.length)} 張平均 ${miniCexMean}，最後一次 EPA ${opaName(2)}為 ${opaLabel(level)}，未達目標 4；可詢問教師還有哪個環節不放心讓學員獨立執行`));
+        });
+        return findings;
+    }
+
+    // The official level wording in an OPA comment, leaving out sentences about the future.
+    function levelWording(comment) {
+        const present = comment.split(/[。；;\n]/).filter(sentence => !FUTURE_SENTENCE.test(sentence)).join('。');
+        return LEVEL_WORDING.map(item => ({ ...item, match: present.match(item.pattern) })).filter(item => item.match)
+            .map(item => ({ min: item.min, max: item.max, words: item.match[0] }));
+    }
+    const levelRange = (min, max) => (min === max ? opaLabel(min) : `${opaLabel(min)}–${opaLabel(max)}`);
+
+    /* 3. Score–comment contradictions */
     function commentFor(records) {
         const findings = [];
         records.filter(record => record.kind === 'EPA').forEach(record => {
@@ -671,37 +754,60 @@
             opa.forEach((value, i) => {
                 if (value === null || value === 0) return;
                 const comment = opaFeedback(record, i + 1);
+                const snippet = comment.replace(/\s+/g, ' ').slice(0, 50);
+                const wording = levelWording(comment);
+                const below = wording.length && wording.every(item => item.max < value);
+                const above = wording.length && wording.every(item => item.min >= value + 2);
+                if (below || above) {
+                    const quoted = wording.map(item => `「${item.words}」（${levelRange(item.min, item.max)}）`).join('、');
+                    findings.push(finding(record, below ? '評語用語低於所給等級' : '評語用語高於所給等級',
+                        `${opaName(i + 1)}為 ${opaLabel(value)}，評語寫${quoted}：${snippet}`));
+                }
                 const hit = comment.match(NEEDS_SUPERVISION);
-                if (value >= 6 && hit) {
+                // Already raised above when the supervision words are themselves level wording.
+                if (value >= 6 && hit && !below) {
                     findings.push(finding(record, '高等級但評語指出仍需監督',
                         `${opaName(i + 1)}為 ${opaLabel(value)}，評語寫「${hit[0]}」：${comment.replace(/\s+/g, ' ').slice(0, 50)}`));
+                } else if (value >= 6 && !below) {
+                    const slip = comment.match(OCCASIONAL_SLIP);
+                    if (slip) findings.push(finding(record, '高等級但評語指出有時會遺漏',
+                        `${opaName(i + 1)}為 ${opaLabel(value)}，評語寫「${slip[0]}」：${snippet}；3c 以上表示事後無須確認`));
                 }
                 if (value < SUPERVISION_THRESHOLD && !comment && !needs) {
                     findings.push(finding(record, '低等級但沒有改善建議', `${opaName(i + 1)}為 ${opaLabel(value)}，OPA 回饋與建議加強都是空白`));
                 }
             });
         });
-        return findings;
+        records.filter(record => OBSERVED_PROCEDURE_TYPES.has(record.kind) && dopsScore(record) !== null).forEach(record => {
+            const field = [['表現良好', text(record.feedbackGood)], ['建議加強', text(record.feedbackNeeds)]]
+                .find(([, value]) => NOT_PERFORMED.test(value));
+            if (!field) return;
+            const [label, value] = field;
+            findings.push(finding(record, '有分數但評語說未實際操作',
+                `${dopsScore(record)} 分，${label}寫「${value.match(NOT_PERFORMED)[0]}」：${value.replace(/\s+/g, ' ').slice(0, 50)}；未觀察到操作時，公版評量表可選「NA 不足以評量」`));
+        });
+        return findings.sort((a, b) => a.date.localeCompare(b.date));
     }
 
     function computeConsistency(records) {
-        const prepared = prepare(records);
         const byStudent = new Map();
-        prepared.forEach(record => {
+        prepare(records, true).forEach(record => {
             if (!byStudent.has(record.student)) byStudent.set(record.student, []);
             byStudent.get(record.student).push(record);
         });
-        return [...byStudent.entries()].map(([student, list]) => {
-            const latestDate = list[list.length - 1].date;
+        return [...byStudent.entries()].map(([student, all]) => {
+            const list = all.filter(record => isDiagnosticStation(record.station));
+            if (!list.length) return null;
+            const latestDate = all[all.length - 1].date;
             return {
                 student,
                 latestDate,
                 opportunity: opportunityFor(list, latestDate),
-                feedback: feedbackFor(list),
-                scoring: scoringFor(list),
+                feedback: feedbackFor(all).filter(item => isDiagnosticStation(item.station)),
+                scoring: scoringFor(list, latestDate),
                 comment: commentFor(list)
             };
-        }).sort((a, b) => a.student.localeCompare(b.student));
+        }).filter(Boolean).sort((a, b) => a.student.localeCompare(b.student));
     }
 
     /* 4. Cross-student teacher comparison: descriptive only. Different teachers rated different
@@ -710,7 +816,7 @@
         const prepared = prepare(records);
         const students = [...new Set(prepared.map(record => record.student))];
         if (students.length < 2) return null;
-        const growthRows = computeStationGrowth(records);
+        const growthRows = computeStationGrowth(records).filter(row => isDiagnosticStation(row.station));
         const assessed = prepared.filter(record => ASSESSOR_TYPES.has(record.kind));
 
         const teachers = new Map();
@@ -771,7 +877,239 @@
         return { students, teachers: teacherRows, stations, calibration, copies };
     }
 
-    return { computeConsistency, compareTeachers, EXPECTED_COUNTS, DOPS_EPA };
+    /* 5. By teacher: the programme director's view of a whole cohort. Listed findings are grouped
+     * into four kinds; teacher habits are counted from patterns no single form shows. */
+    const FINDING_CATEGORIES = Object.freeze([
+        { key: 'comment', label: '評語與等級不符', issues: ['評語用語低於所給等級', '評語用語高於所給等級', '高等級但評語指出仍需監督', '高等級但評語指出有時會遺漏', '有分數但評語說未實際操作', '低等級但沒有改善建議'] },
+        { key: 'gap', label: '不同評量互相矛盾', issues: ['DOPS、Mini-CEX 高分但未放手', 'DOPS 與 EPA 落差', 'Milestone 與 EPA 落差'] },
+        { key: 'uniform', label: 'Milestone 全項同分', issues: ['全項同分'] },
+        { key: 'jump', label: '換教師或換站時等級跳動', issues: ['換教師時等級跳升', '換站時 Milestone 大幅下降'] }
+    ]);
+    const categoryOf = issue => FINDING_CATEGORIES.find(item => item.issues.includes(issue))?.key || null;
+    // Feedback quality per teacher, for the heat map only (each trainee's card lists the forms).
+    const FEEDBACK_CATEGORIES = Object.freeze([
+        { key: 'empty', label: '回饋空白', issues: ['無回饋'] },
+        { key: 'generic', label: '回饋空泛', issues: ['空泛回饋', '空泛欄位', '只寫項目名稱', '貼上檢查單'] },
+        { key: 'reused', label: '回饋重複', issues: ['重複使用相同回饋', '同一欄重複', '同表各欄相同'] }
+    ]);
+    const feedbackCategoryOf = issue => FEEDBACK_CATEGORIES.find(item => item.issues.includes(issue))?.key || null;
+    const TEACHER_HABIT = Object.freeze({
+        opaText: 15,        // OPA comments this long or longer, word for word, count as the same comment
+        formText: 20,       // 表現良好 + 建議加強 of scored forms, likewise
+        scoreGap: 5,        // the same comment with scores this far apart
+        milestoneDays: 7,   // Milestone and EPA by the same teacher within this many days
+        lowMilestone: 2,    // Milestone average at or below this…
+        highEpa: 5,         // …while every rated OPA is 3b or above
+        lowScore: 74        // a score at or below this with strong praise
+    });
+    const STRONG_PRAISE = /接近標準|純熟|優異|出色|值得|讚許|成熟|獨立|熟練/;
+    const SCORED_TYPES = new Set(['DOPS', 'Mini-CEX', 'CbD']);
+
+    // The same comment given to different trainees with different levels or scores.
+    function sameTextDifferentRating(prepared) {
+        const groups = new Map();
+        const add = (key, use) => {
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(use);
+        };
+        prepared.forEach(record => {
+            if (record.kind === 'EPA') {
+                [1, 2, 3].forEach(index => {
+                    const value = ratedOpa(record, index);
+                    const comment = opaFeedback(record, index);
+                    const key = compact(comment);
+                    if (value !== null && key.length >= TEACHER_HABIT.opaText) {
+                        add(`${record.teacherName}\u0000OPA${index}\u0000${key}`, { record, rating: value, shown: `OPA${index} ${opaLabel(value)}`, text: comment });
+                    }
+                });
+            } else if (SCORED_TYPES.has(record.kind) && dopsScore(record) !== null) {
+                const body = [text(record.feedbackGood), text(record.feedbackNeeds)].filter(Boolean).join(' ／ ');
+                const key = compact(body);
+                if (key.length >= TEACHER_HABIT.formText) add(`${record.teacherName}\u0000form\u0000${key}`, { record, rating: dopsScore(record), shown: `${record.kind} ${dopsScore(record)} 分`, text: body, scored: true });
+            }
+        });
+        return [...groups.values()].filter(uses => {
+            if (new Set(uses.map(use => use.record.student)).size < 2) return false;
+            const ratings = uses.map(use => use.rating);
+            const spread = Math.max(...ratings) - Math.min(...ratings);
+            return uses[0].scored ? spread >= TEACHER_HABIT.scoreGap : spread >= 1;
+        }).map(uses => ({
+            teacher: uses[0].record.teacherName,
+            text: uses[0].text,
+            uses: uses.map(use => ({ student: use.record.student, date: use.record.date, station: use.record.station, type: use.record.kind, rating: use.shown }))
+        }));
+    }
+
+    // DOPS and Mini-CEX by the same teacher, for the same trainee on the same day.
+    function sameDayPairs(prepared) {
+        const byDay = new Map();
+        prepared.filter(record => OBSERVED_PROCEDURE_TYPES.has(record.kind) && dopsScore(record) !== null).forEach(record => {
+            const key = `${record.teacherName}\u0000${record.student}\u0000${record.date}`;
+            if (!byDay.has(key)) byDay.set(key, []);
+            byDay.get(key).push(record);
+        });
+        const pairs = [];
+        byDay.forEach(list => {
+            list.filter(record => record.kind === 'DOPS').forEach(dops => list.filter(record => record.kind === 'Mini-CEX').forEach(miniCex => {
+                const good = compact(dops.feedbackGood);
+                pairs.push({
+                    teacher: dops.teacherName, student: dops.student, date: dops.date, station: dops.station,
+                    dops: dopsScore(dops), miniCex: dopsScore(miniCex),
+                    sameScore: dopsScore(dops) === dopsScore(miniCex),
+                    sameText: good.length >= REUSE_MIN && good === compact(miniCex.feedbackGood),
+                    text: text(dops.feedbackGood)
+                });
+            }));
+        });
+        return pairs;
+    }
+
+    // Milestone ≤ L2 and EPA at 3b or above from the same teacher for the same trainee within a week.
+    function milestoneEpaByTeacher(prepared) {
+        const hits = [];
+        const epa = prepared.filter(record => record.kind === 'EPA');
+        prepared.filter(record => record.kind === 'Milestone').forEach(milestone => {
+            const level = average(milestoneLevels(milestone));
+            if (level === null || level > TEACHER_HABIT.lowMilestone) return;
+            epa.filter(record => record.teacherName === milestone.teacherName && record.student === milestone.student && record.station === milestone.station
+                && Math.abs(days(milestone.date, record.date)) <= TEACHER_HABIT.milestoneDays).forEach(record => {
+                const rated = [1, 2, 3].map(index => ratedOpa(record, index)).filter(value => value !== null);
+                if (!rated.length || !rated.every(value => value >= TEACHER_HABIT.highEpa)) return;
+                hits.push({ teacher: milestone.teacherName, student: milestone.student, station: milestone.station, milestoneDate: milestone.date, milestone: level, epaDate: record.date, epa: [1, 2, 3].map(index => opaLabel(ratedOpa(record, index))).join('/') });
+            });
+        });
+        return hits;
+    }
+
+    // A low score whose 表現良好 is strong praise. 學前 forms are left out: a low first score with
+    // encouraging words is ordinary there.
+    function lowScorePraise(prepared) {
+        return prepared.filter(record => SCORED_TYPES.has(record.kind) && !/學前/.test(text(record.title))).map(record => ({ record, score: dopsScore(record) }))
+            .filter(item => item.score !== null && item.score <= TEACHER_HABIT.lowScore && STRONG_PRAISE.test(text(item.record.feedbackGood)))
+            .map(({ record, score }) => ({ teacher: record.teacherName, student: record.student, date: record.date, station: record.station, type: record.kind, score, text: text(record.feedbackGood), words: text(record.feedbackGood).match(STRONG_PRAISE)[0] }));
+    }
+
+    function computeTeacherReview(records) {
+        const results = computeConsistency(records);
+        const prepared = prepare(records);
+        const teachers = new Map();
+        const row = teacher => {
+            if (!teachers.has(teacher)) {
+                teachers.set(teacher, {
+                    teacher, forms: 0, students: new Set(), findings: [],
+                    categories: Object.fromEntries(FINDING_CATEGORIES.map(item => [item.key, 0])),
+                    feedback: Object.fromEntries(FEEDBACK_CATEGORIES.map(item => [item.key, 0])),
+                    habits: { sameText: [], sameDay: [], milestoneEpa: [], lowPraise: [], copies: [] }
+                });
+            }
+            return teachers.get(teacher);
+        };
+        prepared.filter(record => OBSERVATION_TYPES.has(record.kind)).forEach(record => {
+            const item = row(record.teacherName);
+            item.forms += 1;
+            item.students.add(record.student);
+        });
+        results.forEach(result => [...result.scoring, ...result.comment].forEach(item => {
+            const category = categoryOf(item.issue);
+            if (!category) return;
+            const teacher = row(item.teacher);
+            teacher.categories[category] += 1;
+            teacher.findings.push({ ...item, student: result.student, category });
+        }));
+        results.forEach(result => result.feedback.forEach(item => {
+            const category = feedbackCategoryOf(item.issue);
+            if (category && teachers.has(item.teacher)) teachers.get(item.teacher).feedback[category] += 1;
+        }));
+        sameTextDifferentRating(prepared).forEach(item => row(item.teacher).habits.sameText.push(item));
+        sameDayPairs(prepared).forEach(item => row(item.teacher).habits.sameDay.push(item));
+        milestoneEpaByTeacher(prepared).forEach(item => row(item.teacher).habits.milestoneEpa.push(item));
+        lowScorePraise(prepared).forEach(item => row(item.teacher).habits.lowPraise.push(item));
+        crossStudentCopies(prepared).forEach(item => item.teachers.forEach(teacher => row(teacher).habits.copies.push(item)));
+
+        const teacherRows = [...teachers.values()].map(item => {
+            const total = Object.values(item.categories).reduce((sum, value) => sum + value, 0);
+            const habits = item.habits;
+            // Same-day pairs count only when the text is the same: a similar score on one day is ordinary.
+            const habitCount = habits.sameText.length + habits.sameDay.filter(pair => pair.sameText).length
+                + habits.milestoneEpa.length + habits.lowPraise.length + habits.copies.length;
+            return {
+                ...item, students: [...item.students].sort(), total, habitCount,
+                rate: item.forms ? Math.round(total / item.forms * 1000) / 10 : null,
+                findings: item.findings.sort((a, b) => a.date.localeCompare(b.date))
+            };
+        }).filter(item => item.total || item.habitCount)
+            .sort((a, b) => b.total - a.total || b.habitCount - a.habitCount || a.teacher.localeCompare(b.teacher));
+
+        const perHundred = (value, forms) => (forms ? Math.round(value / forms * 1000) / 10 : null);
+        const heatmap = [...teachers.values()].filter(item => item.forms).map(item => ({
+            teacher: item.teacher, forms: item.forms,
+            values: Object.fromEntries([
+                ...FINDING_CATEGORIES.map(category => [category.key, perHundred(item.categories[category.key], item.forms)]),
+                ...FEEDBACK_CATEGORIES.map(category => [category.key, perHundred(item.feedback[category.key], item.forms)])
+            ]),
+            counts: { ...item.categories, ...item.feedback }
+        })).sort((a, b) => b.forms - a.forms || a.teacher.localeCompare(b.teacher));
+
+        // Trainee × station grids. Columns follow the official station order, keeping only stations
+        // someone has rotated through.
+        const station = (result, name) => result.opportunity.find(item => item.station === name);
+        const stationsSeen = DIAGNOSTIC_ORDER.filter(name => results.some(result => station(result, name)));
+        const releaseFindings = new Map();
+        results.forEach(result => result.scoring.filter(item => item.issue === 'DOPS、Mini-CEX 高分但未放手')
+            .forEach(item => releaseFindings.set(`${result.student}\u0000${item.station}`, item.detail.startsWith('明顯未放手') ? 'clear' : 'near')));
+        const byStudent = new Map();
+        prepared.forEach(record => {
+            if (!byStudent.has(record.student)) byStudent.set(record.student, []);
+            byStudent.get(record.student).push(record);
+        });
+        const releaseMatrix = {
+            stations: stationsSeen.filter(name => prepared.some(record => record.station === name && record.kind === 'EPA')),
+            rows: results.map(result => ({
+                student: result.student,
+                cells: Object.fromEntries(stationsSeen.map(name => {
+                    const epa = (byStudent.get(result.student) || []).filter(record => record.station === name && record.kind === 'EPA' && ratedOpa(record, 2) !== null);
+                    const row = station(result, name);
+                    if (!epa.length) return [name, row ? { level: null, inProgress: days(row.to, result.latestDate) <= IN_PROGRESS_DAYS } : null];
+                    const last = epa[epa.length - 1];
+                    return [name, {
+                        level: ratedOpa(last, 2), label: opaLabel(ratedOpa(last, 2)), date: last.date, teacher: last.teacherName, forms: epa.length,
+                        inProgress: days(row.to, result.latestDate) <= IN_PROGRESS_DAYS,
+                        release: releaseFindings.get(`${result.student}\u0000${name}`) || null
+                    }];
+                }))
+            }))
+        };
+        const opportunityMatrix = {
+            stations: stationsSeen,
+            rows: results.map(result => ({
+                student: result.student,
+                cells: Object.fromEntries(stationsSeen.map(name => {
+                    const row = station(result, name);
+                    if (!row) return [name, null];
+                    const need = row.expected ? Object.values(row.expected).reduce((sum, value) => sum + value, 0) : 0;
+                    const have = row.expected ? Object.entries(row.expected).reduce((sum, [type, value]) => sum + Math.min(row.counts[type], value), 0) : 0;
+                    return [name, { status: row.status, ratio: need ? Math.round(have / need * 100) : null, missing: row.missing, counts: row.counts, expected: row.expected, from: row.from, to: row.to }];
+                }))
+            }))
+        };
+
+        const allFindings = teacherRows.flatMap(item => item.findings);
+        const release = allFindings.filter(item => item.issue === 'DOPS、Mini-CEX 高分但未放手');
+        return {
+            students: results.map(result => result.student),
+            categories: FINDING_CATEGORIES.map(({ key, label }) => ({ key, label, count: allFindings.filter(item => item.category === key).length })),
+            release: { clear: release.filter(item => item.detail.startsWith('明顯未放手')).length, near: release.filter(item => item.detail.startsWith('接近獨立')).length },
+            inProgress: results.flatMap(result => result.opportunity.filter(item => days(item.to, result.latestDate) <= IN_PROGRESS_DAYS)
+                .map(item => ({ student: result.student, station: item.station }))),
+            teachers: teacherRows,
+            heatmap,
+            heatmapColumns: [...FINDING_CATEGORIES, ...FEEDBACK_CATEGORIES].map(({ key, label }) => ({ key, label, feedback: FEEDBACK_CATEGORIES.some(item => item.key === key) })),
+            releaseMatrix,
+            opportunityMatrix
+        };
+    }
+
+    return { computeConsistency, compareTeachers, computeTeacherReview, FINDING_CATEGORIES, TEACHER_HABIT, EXPECTED_COUNTS, DOPS_EPA, RELEASE };
 })(growth.helpers, growth.computeStationGrowth);
     const api = { ...growth, ...consistency };
     if (typeof module === 'object' && module.exports) module.exports = api;
@@ -780,8 +1118,11 @@
         root.computeMilestoneJourney = api.computeMilestoneJourney;
         root.MILESTONE_STATION_DROP = api.MILESTONE_STATION_DROP;
         root.STATION_ALIASES = api.STATION_ALIASES;
+        root.isDiagnosticStation = api.isDiagnosticStation;
         root.computeConsistency = api.computeConsistency;
         root.compareTeachers = api.compareTeachers;
+        root.computeTeacherReview = api.computeTeacherReview;
+        root.FINDING_CATEGORIES = api.FINDING_CATEGORIES;
         root.EXPECTED_COUNTS = api.EXPECTED_COUNTS;
     }
 })(typeof globalThis === 'undefined' ? this : globalThis);

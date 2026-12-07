@@ -4,20 +4,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const { webcrypto } = require('node:crypto');
+const { loadApp } = require('./harness.cjs');
 
 function makeTab() {
-    const nodes = {};
-    const makeNode = () => ({innerHTML:'',textContent:'',value:'all',hidden:false,dataset:{},
-        classList:{add(){},remove(){},contains(){return false;}},setAttribute(){},addEventListener(){},
-        querySelector(){return null;},querySelectorAll(){return [];},appendChild(){}});
-    const context = vm.createContext({document:{getElementById(id){return nodes[id] ||= makeNode();},
-        createElement:makeNode,querySelectorAll(){return [];}},window:{},console,crypto:webcrypto,
-        setTimeout,clearTimeout,alert(){}});
-    for (const file of ['import.js','app.js']) {
-        vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context,{filename:file});
-    }
-    vm.runInContext('class File { constructor(parts, name) { this.name = name; } }', context);
-    return { context, nodes, run: code => vm.runInContext(code, context) };
+    const tab = loadApp({ globals: { crypto: webcrypto, setTimeout, clearTimeout } });
+    tab.run('class File { constructor(parts, name) { this.name = name; } }');
+    return tab;
 }
 
 // A BroadcastChannel stand-in: delivers to every other member, asynchronously, cloned into its realm.

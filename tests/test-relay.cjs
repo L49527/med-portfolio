@@ -1,19 +1,6 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const path = require('node:path');
-const nodes = {};
-const makeNode = () => ({innerHTML:'',textContent:'',value:'all',hidden:false,dataset:{},
-    classList:{add(){},remove(){},contains(){return false;}},setAttribute(){},addEventListener(){},
-    querySelector(){return null;},querySelectorAll(){return [];},appendChild(){}});
-const context = vm.createContext({document:{getElementById(id){return nodes[id] ||= makeNode();},
-    createElement:makeNode,querySelectorAll(){return [];}},window:{},console,
-    setTimeout(){return 1;},clearTimeout(){},alert(){}});
-for(const file of ['import.js','app.js']) {
-    const p=path.join(__dirname,'..',file);
-    if(fs.existsSync(p)) vm.runInContext(fs.readFileSync(p,'utf8'),context,{filename:file});
-}
-const run = code => vm.runInContext(code,context);
+const { loadApp } = require('./harness.cjs');
+const { context, nodes, run } = loadApp();
 run(`const base={id:'old',studentName:'甲',date:'2026-11-23',type:'DOPS',
     title:'DOPS-學後訓練-影像醫學科',teacherName:'老師',instrumentType:'Mammo',
     trainingType:'影像醫學科',scoreRaw:'70',studentFeedback:'',formFields:[]};`);

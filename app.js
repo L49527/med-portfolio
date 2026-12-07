@@ -644,8 +644,24 @@ function setReportSection(key, checked) {
     generateExhibitionDashboard({ refreshSelector: false });
 }
 
+/* Report SVGs are drawn as wide as the page shows them, so their text stays at its own size instead of
+ * being scaled up on a wide window. Print and presentation keep the fixed 960 layout they were made for;
+ * a narrower window also keeps 960 and shrinks it, as the panels need that much room. */
+const REPORT_SVG_BASE = 960;
+const REPORT_SVG_MAX = 2400;
+let printingReport = false;
+let reportSvgWidth = REPORT_SVG_BASE;
+function currentReportSvgWidth() {
+    if (printingReport || typeof document === 'undefined' || document.body?.classList?.contains('presenting')) return REPORT_SVG_BASE;
+    const grid = document.getElementById('chartGrid');
+    const width = Number(grid?.clientWidth) || 0;
+    const cardPadding = 80; // .chart-card padding, 2.5rem on each side
+    return Math.round(Math.min(REPORT_SVG_MAX, Math.max(REPORT_SVG_BASE, width - cardPadding)));
+}
+
 function generateExhibitionDashboard({ refreshSelector = true, reportRecords } = {}) {
     const grid = document.getElementById('chartGrid');
+    reportSvgWidth = currentReportSvgWidth();
     Object.values(charts).forEach(chart => chart.destroy());
     charts = {};
     grid.innerHTML = '';
@@ -1159,10 +1175,11 @@ function growthStatusClass(status) {
 function growthJudgmentHtml(row) {
     const statuses = [`Milestone：${row.milestone.status}`];
     if (row.epa.count) row.epa.opa.forEach((item, index) => { if (item.count) statuses.push(`OPA${index + 1}：${item.status}`); });
+    const reach = row.epa.count ? row.epa.opa.map((item, index) => item.count && item.reach ? `OPA${index + 1} ${item.reach}` : '').filter(Boolean) : [];
     return statuses.map(status => {
         const label = status.split('：')[1];
         return `<span class="growth-status ${growthStatusClass(label)}">${escapeAssessmentText(status)}</span>`;
-    }).join('');
+    }).join('') + (reach.length ? `<div class="growth-reach">${escapeAssessmentText(reach.join('、'))}</div>` : '');
 }
 
 function growthFlagsHtml(row) {
@@ -1197,7 +1214,7 @@ function growthEpaGridSvg(rows) {
     const esc = escapeAssessmentText;
     const stations = rows.filter(row => row.epa.count);
     if (!stations.length) return '';
-    const W = 960, labelW = 104, gap = 12, headerH = 26, cellH = 112, rowGap = 14, right = 8;
+    const W = reportSvgWidth, labelW = 104, gap = 12, headerH = 26, cellH = 112, rowGap = 14, right = 8;
     const cellW = (W - labelW - right - gap * (stations.length - 1)) / stations.length;
     const H = headerH + 3 * cellH + 2 * rowGap + 8;
     const [min, max] = [0.5, 8.5];
@@ -1218,7 +1235,9 @@ function growthEpaGridSvg(rows) {
             const item = row.epa.opa[opaIndex];
             parts.push(`<rect x="${x0}" y="${y0}" width="${cellW}" height="${cellH}" rx="6" fill="#fff" stroke="#cbd5e1"/>`);
             parts.push(`<rect x="${x0 + 1}" y="${y(3.5)}" width="${cellW - 2}" height="${y0 + cellH - 1 - y(3.5)}" fill="#fee2e2" opacity="0.55"/>`);
-            parts.push(`<line x1="${x0}" x2="${x0 + cellW}" y1="${y(7)}" y2="${y(7)}" stroke="${LATEST_BORDER}" stroke-dasharray="5 4" stroke-width="1.2"/>`);
+            parts.push(`<line x1="${x0}" x2="${x0 + cellW}" y1="${y(item.target ?? 7)}" y2="${y(item.target ?? 7)}" stroke="${LATEST_BORDER}" stroke-dasharray="5 4" stroke-width="1.2"><title>目標 ${formatOpa(item.target ?? 7)}（可獨立執行）</title></line>`);
+            // The official PGY minimum (3a), lighter than the target.
+            parts.push(`<line x1="${x0}" x2="${x0 + cellW}" y1="${y(4)}" y2="${y(4)}" stroke="#94a3b8" stroke-dasharray="2 3" stroke-width="1"><title>公版 PGY 最低要求 3a</title></line>`);
             if (column === 0) {
                 [[7, '4'], [4, '3a'], [1, '1']].forEach(([value, label]) => {
                     parts.push(`<text x="${x0 - 4}" y="${y(value) + 4}" text-anchor="end" class="growth-svg-tick-small">${label}</text>`);
@@ -1250,6 +1269,13 @@ function growthEpaGridSvg(rows) {
             // Top left: above the target line, where only a level-5 point could sit.
             parts.push(`<rect x="${x0 + 4}" y="${y0 + 4}" width="${w}" height="17" rx="3" fill="${bg}"/>`);
             parts.push(`<text x="${x0 + 4 + w / 2}" y="${y0 + 16}" text-anchor="middle" class="growth-svg-badge" fill="${fg}">${esc(label)}</text>`);
+            // Below the target, where the latest level stands against the 3a minimum.
+            if (item.reach && item.status !== '持續達標' && item.status !== '剛達標') {
+                const [rbg, rfg] = item.reach === '未達 3a' ? ['#fee2e2', '#991b1b'] : ['#f1f5f9', '#334155'];
+                const rw = item.reach.length * 9 + 10;
+                parts.push(`<rect x="${x0 + cellW - rw - 4}" y="${y0 + 4}" width="${rw}" height="17" rx="3" fill="${rbg}"/>`);
+                parts.push(`<text x="${x0 + cellW - 4 - rw / 2}" y="${y0 + 16}" text-anchor="middle" class="growth-svg-badge" fill="${rfg}">${esc(item.reach)}</text>`);
+            }
         });
     });
     const title = 'EPA 信賴等級：各站、各 OPA 分開看';
@@ -1263,7 +1289,7 @@ function growthEpaGridSvg(rows) {
 function milestoneJourneySvg(journey) {
     const esc = escapeAssessmentText;
     if (!journey || journey.points.length < 2) return '';
-    const W = 960, H = 300, left = 44, right = 58, top = 22, bottom = 52, gap = 10;
+    const W = reportSvgWidth, H = 300, left = 44, right = 58, top = 22, bottom = 52, gap = 10;
     const plotW = W - left - right, plotH = H - top - bottom;
     const [min, max] = [0.5, 5.5];
     const y = value => top + plotH - (value - min) / (max - min) * plotH;
@@ -1358,7 +1384,7 @@ function milestoneCoreItemsSvg(journey, core) {
     const esc = escapeAssessmentText;
     const { points, segments } = journey;
     const items = CORE_MAP[core];
-    const W = 960, H = 180, left = 44, right = 58, top = 10, bottom = 26, gap = 10;
+    const W = reportSvgWidth, H = 180, left = 44, right = 58, top = 10, bottom = 26, gap = 10;
     const plotW = W - left - right, plotH = H - top - bottom;
     const [min, max] = [0.5, 5.5];
     const y = value => top + plotH - (value - min) / (max - min) * plotH;
@@ -1446,9 +1472,10 @@ function createGrowthOverviewPage(studentName, records) {
         <h3 class="adaptive-title">【${esc(studentName)}】成長總覽</h3>
         <p class="report-page-lead">點由淺到深是第 1 次到最近一次評量，加框的是最近一次；深色虛線為目標，橘色虛線為換教師的位置。</p>
         <div class="growth-legend" aria-hidden="true"><span class="growth-legend-dots">${[0, 1, 2, 3].map(index => `<i style="background:${attemptColor(index, 4)}"></i>`).join('')}</span>第 1 次 → 最近一次
-            <span class="growth-legend-zone"></span>需直接監督（2b 以下）</div>
+            <span class="growth-legend-zone"></span>需直接監督（2b 以下）
+            <span class="growth-legend-minimum"></span>公版 PGY 最低要求 3a</div>
         ${growthEpaGridSvg(rows)}
-        <p class="growth-note">EPA 評的是各站自己的檢查，每格是一站的一個 OPA，格與格之間不相連：換站後從較低等級開始是預期中的（OPA2 執行檢查、OPA3 檢查後處置多半是該站的專業），只看每格內最後是否達到目標。</p>
+        <p class="growth-note">EPA 評的是各站自己的檢查，每格是一站的一個 OPA，格與格之間不相連：換站後從較低等級開始是預期中的（OPA2 執行檢查、OPA3 檢查後處置多半是該站的專業），只看每格內最後是否達到目標。目標是 4（完訓時可獨立執行），淺色點線是公版 PGY 最低要求 3a；未達目標的格子在右上角標出「達 3a 未達 4」或「未達 3a」。</p>
         ${milestoneJourneySvg(journey)}
         ${journey && journey.points.length > 1 ? `<p class="growth-note">Milestone 多為各站共同的項目，所以整個訓練期連成一條：同一站內為實線，換站處為虛線；換站時小幅下降再回升是合理的。各站的期間標在站名下方。</p>` : ''}
         ${milestoneItemsSvg(journey)}
@@ -1512,6 +1539,10 @@ function renderQaView() {
     const grid = document.getElementById('qaGrid');
     if (!grid) return;
     grid.innerHTML = '';
+    timelineClusters.length = 0;
+    timelineClusters.timelines = 0;
+    const nav = document.getElementById('qaNav');
+    if (nav) { nav.innerHTML = ''; nav.hidden = true; }
     // Student and training filters choose who is checked; each trainee is then checked on all records.
     const names = [...new Set(getFilteredData().map(record => record.studentName).filter(Boolean))].sort();
     if (!names.length) {
@@ -1521,8 +1552,58 @@ function renderQaView() {
     const anonymise = document.getElementById('qaAnonymize')?.checked === true;
     const source = anonymise ? anonymiseTeachers(historyData) : historyData;
     const chosen = source.filter(record => names.includes(record.studentName));
+    // Order for the programme director: the cohort by teacher first, then each trainee for the 導師.
+    createTeacherReviewPage(chosen);
     names.forEach(name => createConsistencyPage(name, chosen.filter(record => record.studentName === name)));
     if (names.length > 1) createTeacherComparisonPage(chosen);
+    buildQaNav(grid, nav);
+}
+
+// A bar that stays at the top while scrolling, with one link per page: the pages are long, and the
+// trainee cards and the comparison sit far below the by-teacher page.
+function buildQaNav(grid, nav) {
+    if (!nav) return;
+    const esc = escapeAssessmentText;
+    const links = Array.from(grid.children || []).map((card, index) => {
+        const title = (card.innerHTML.match(/<h3[^>]*>([^<]*)</) || [])[1] || '';
+        const label = title.startsWith('依教師檢視') ? '依教師檢視'
+            : title.startsWith('跨學員') ? '跨學員比較'
+            : title.replace(/^【(.*)】一致性檢查$/, '$1');
+        if (!label) return '';
+        card.id = `qa-page-${index}`;
+        if (card.dataset) card.dataset.qaLabel = label;
+        return `<a href="#qa-page-${index}" onclick="return openQaPage(${index})"${index === 0 ? ' class="qa-nav-main"' : ''}>${esc(label)}</a>`;
+    }).filter(Boolean);
+    if (links.length < 2) return;
+    nav.innerHTML = `<span class="qa-nav-label">跳到：</span>${links.join('')}`;
+    nav.hidden = false;
+}
+
+// Trainee cards and the comparison start folded so the page stays short; the jump bar, or a trainee's
+// name in the grids, unfolds the page and brings it into view.
+const QA_FOLD_OPEN = false;
+function openQaPage(index) {
+    const card = document.getElementById(`qa-page-${index}`);
+    if (!card) return true;
+    const fold = card.querySelector('.qa-page-fold');
+    if (fold) fold.open = true;
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return false;
+}
+
+function openQaStudent(name) {
+    const cards = Array.from(document.getElementById('qaGrid')?.children || []);
+    const index = cards.findIndex(card => card.dataset?.qaLabel === name);
+    return index < 0 ? false : openQaPage(index);
+}
+
+// A bar in the teacher chart opens that teacher's section (closed by default) and brings it into view.
+function openTeacherReview(index) {
+    const block = document.getElementById(`teacher-review-${index}`);
+    if (!block) return true;
+    block.open = true;
+    block.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return false;
 }
 
 revealQaButton();
@@ -1563,6 +1644,100 @@ function consistencyFeedbackHtml(findings) {
     return reusedHtml + (others.length ? consistencyFindingTable(others, '') : '');
 }
 
+// The trainee's findings on one date axis, one lane per kind, with the stations as bands above: shows
+// whether problems cluster at one station or teacher, or run through the whole training.
+const TIMELINE_FEEDBACK_LANE = { key: 'feedback', label: '回饋問題' };
+function findingTimelineHtml(result) {
+    const esc = escapeAssessmentText;
+    const categories = typeof FINDING_CATEGORIES !== 'undefined' ? FINDING_CATEGORIES : [];
+    const laneOf = issue => categories.find(category => category.issues.includes(issue))?.key;
+    const short = { comment: '評語與等級不符', gap: '評量間矛盾', uniform: '全項同分', jump: '等級跳動' };
+    const lanes = [...categories.map(({ key, label }) => ({ key, label: short[key] || label, title: label })), TIMELINE_FEEDBACK_LANE];
+    const points = [
+        ...[...result.scoring, ...result.comment].map(item => ({ ...item, lane: laneOf(item.issue) })).filter(item => item.lane),
+        ...result.feedback.filter(item => item.issue !== '只有優點、無改善建議').map(item => ({ ...item, lane: 'feedback' }))
+    ];
+    const stations = result.opportunity;
+    if (!points.length || !stations.length) return '';
+    const dates = [...stations.flatMap(row => [row.from, row.to]), ...points.map(item => item.date), result.latestDate].filter(Boolean).sort();
+    const start = Date.parse(`${dates[0]}T00:00:00Z`);
+    const end = Date.parse(`${dates[dates.length - 1]}T00:00:00Z`);
+    const span = Math.max(1, end - start);
+    const at = date => ((Date.parse(`${date}T00:00:00Z`) - start) / span * 100).toFixed(2);
+    // Stations that overlap in time (一般攝影 often runs alongside the others) go on a second line.
+    const levelEnds = [];
+    const placed = stations.map(row => {
+        const left = Number(at(row.from));
+        const right = Math.max(left + 0.8, Number(at(row.to)));
+        let level = levelEnds.findIndex(endAt => endAt <= left);
+        if (level === -1) { level = levelEnds.length; levelEnds.push(right); } else levelEnds[level] = right;
+        return { row, left, width: right - left, level };
+    });
+    const bandLevels = Math.max(1, levelEnds.length);
+    const bands = placed.map(({ row, left, width, level }) => `<span class="timeline-band" style="left:${left}%;width:${width}%;top:${(level / bandLevels * 100).toFixed(2)}%;height:${(100 / bandLevels).toFixed(2)}%" title="${esc(row.station)}：${esc(row.from)} 至 ${esc(row.to)}">${esc(row.station)}</span>`).join('');
+    const years = [];
+    for (let year = Number(dates[0].slice(0, 4)) + 1; year <= Number(dates[dates.length - 1].slice(0, 4)); year += 1) years.push(year);
+    const ticks = years.map(year => `<span class="timeline-tick" style="left:${at(`${year}-01-01`)}%">${year}</span>`).join('');
+    // Points closer than TIMELINE_CLUSTER (share of the axis) merge into one marker with a count;
+    // clicking a marker lists its findings under the timeline, so near dates are never ambiguous.
+    const timelineId = timelineClusters.timelines = (timelineClusters.timelines || 0) + 1;
+    const rows = lanes.map((lane, index) => {
+        const list = points.filter(item => item.lane === lane.key).sort((a, b) => a.date.localeCompare(b.date));
+        const clusters = [];
+        list.forEach(item => {
+            const position = Number(at(item.date));
+            const last = clusters[clusters.length - 1];
+            if (last && position - last.start <= TIMELINE_CLUSTER) last.items.push(item);
+            else clusters.push({ start: position, items: [item] });
+        });
+        const dots = clusters.map(cluster => {
+            const id = timelineClusters.push({ timelineId, lane: lane.title || lane.label, items: cluster.items }) - 1;
+            const first = cluster.items[0].date;
+            const lastDate = cluster.items[cluster.items.length - 1].date;
+            const left = (Number(at(first)) + Number(at(lastDate))) / 2;
+            const many = cluster.items.length > 1;
+            const title = many ? `${cluster.items.length} 筆（${first}${first === lastDate ? '' : ` 至 ${lastDate}`}），點一下看內容` : `${first} ${cluster.items[0].station}・${cluster.items[0].teacher}：${cluster.items[0].issue}（點一下看內容）`;
+            return `<button type="button" class="timeline-dot${many ? ' timeline-cluster' : ''}" style="left:${left.toFixed(2)}%;background:${SERIES_COLORS[index]}" title="${esc(title)}" onclick="showTimelineCluster(${id})">${many ? cluster.items.length : ''}</button>`;
+        }).join('');
+        return `<div class="timeline-row"><span class="timeline-label" title="${esc(lane.title || lane.label)}">${esc(lane.label)} <b>${list.length}</b></span><span class="timeline-lane">${dots}</span></div>`;
+    }).join('');
+    return `<h4 class="consistency-heading">問題時間軸</h4>
+        <div class="finding-timeline">
+            <div class="timeline-row timeline-stations"><span class="timeline-label">站別</span><span class="timeline-lane" style="height:${(1.6 * bandLevels).toFixed(1)}rem">${bands}</span></div>
+            ${rows}
+            <div class="timeline-row timeline-axis"><span class="timeline-label"></span><span class="timeline-lane"><span class="timeline-tick timeline-edge" style="left:0">${esc(dates[0])}</span>${ticks}<span class="timeline-tick timeline-edge timeline-end" style="left:100%">${esc(dates[dates.length - 1])}</span></span></div>
+        </div>
+        <div class="timeline-detail" id="timeline-detail-${timelineId}" hidden></div>
+        <p class="growth-note">每個點是一筆提醒，日期相近的會合併成一個並標出筆數；點一下會在時間軸下方列出內容。回饋問題不含「只有優點、無改善建議」。完整清單在下方各節。</p>`;
+}
+
+const TIMELINE_CLUSTER = 1.5;
+const timelineClusters = [];
+function showTimelineCluster(id) {
+    const cluster = timelineClusters[id];
+    const panel = cluster && document.getElementById(`timeline-detail-${cluster.timelineId}`);
+    if (!panel) return;
+    const esc = escapeAssessmentText;
+    panel.hidden = false;
+    panel.innerHTML = `<div class="timeline-detail-head"><strong>${esc(cluster.lane)}・${cluster.items.length} 筆</strong><button type="button" onclick="this.closest('.timeline-detail').hidden = true">關閉</button></div>
+        <div class="report-table-wrap"><table class="report-table consistency-table"><thead><tr><th>日期</th><th>站別</th><th>表單</th><th>教師</th><th>問題</th><th>內容</th></tr></thead>
+        <tbody>${cluster.items.map(item => `<tr><td>${esc(item.date)}</td><td>${esc(item.station)}</td><td>${esc(item.type)}</td><td>${esc(item.teacher)}</td><td><span class="consistency-issue consistency-${esc(item.severity)}">${esc(item.issue)}</span></td><td>${esc(item.detail)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+// Milestone forms with all 12 items at one level, as a share of each teacher's Milestone forms.
+function uniformRateBarsHtml(teachers) {
+    const esc = escapeAssessmentText;
+    const rows = teachers.filter(row => row.milestoneForms);
+    if (!rows.length) return '';
+    return `<div class="teacher-review-chart uniform-bars">${rows.map(row => {
+        const percent = Math.round(row.uniformRate * 100);
+        const flagged = row.milestoneForms >= 4 && row.uniformRate >= 0.5;
+        return `<div class="teacher-bar-row"><span class="teacher-bar-name">${esc(row.teacher)}</span><span class="teacher-bar-track">
+            <span class="teacher-bar-segment" style="width:${(percent * 0.7).toFixed(1)}%;background:${flagged ? '#b91c1c' : '#94a3b8'}" title="${esc(row.teacher)}：${row.uniform}/${row.milestoneForms} 張全項同分"></span>
+            <span class="teacher-bar-value">${percent}%（${row.uniform}/${row.milestoneForms} 張）${flagged ? '・列入校準建議' : ''}</span></span></div>`;
+    }).join('')}</div>`;
+}
+
 // records: every imported record of this trainee (renderQaView passes them unfiltered), so a type
 // filter or a deselected card never shows up as a missing form.
 function createConsistencyPage(studentName, records, gridId = 'qaGrid') {
@@ -1577,11 +1752,13 @@ function createConsistencyPage(studentName, records, gridId = 'qaGrid') {
     const feedbackIssues = result.feedback.filter(item => item.severity === 'gap');
     const feedbackQuality = result.feedback.filter(item => item.severity !== 'gap' && item.issue !== '只有優點、無改善建議');
     const statusClass = { '符合': 'growth-status-success', '進行中': 'growth-status-progress', '缺漏': 'growth-status-plateau' };
+    // Each cell is a small progress bar of done against expected, so short stations stand out.
     const countCell = (row, type) => {
         const need = row.expected?.[type];
         const have = row.counts[type];
         if (need === undefined) return `<td>${have || '—'}</td>`;
-        return `<td class="${have < need ? 'consistency-short' : ''}">${have}/${need}</td>`;
+        const ratio = need ? Math.min(100, Math.round(have / need * 100)) : 100;
+        return `<td class="count-cell${have < need ? ' consistency-short' : ''}"><span class="count-bar"><i style="width:${ratio}%"></i></span>${have}/${need}</td>`;
     };
     const summary = [
         ['教學機會缺漏', `${gaps.length} 站${running.length ? `（另 ${running.length} 站進行中）` : ''}`, gaps.length],
@@ -1591,42 +1768,34 @@ function createConsistencyPage(studentName, records, gridId = 'qaGrid') {
         ['分數與評語矛盾', `${result.comment.length} 項`, result.comment.length]
     ].map(([label, value, n]) => `<div class="consistency-chip${n ? ' has-issue' : ''}"><span>${label}</span><strong>${value}</strong></div>`).join('');
 
-    createReportPage('report-consistency', `<div class="record-summary-inner">
-        <h3 class="adaptive-title">【${esc(studentName)}】一致性檢查</h3>
-        <p class="report-page-lead">依這位學員全部匯入的紀錄自動篩出需要再確認的項目（不受類型篩選與報告選取影響）；這些是提醒，不代表判定。</p>
-        <div class="consistency-summary">${summary}</div>
+    createReportPage('report-consistency', `<div class="record-summary-inner"><details class="qa-page-fold"${QA_FOLD_OPEN ? ' open' : ''}>
+        <summary><h3 class="adaptive-title">【${esc(studentName)}】一致性檢查</h3><span class="qa-fold-hint">點一下展開／收合</span>
+        <div class="consistency-summary">${summary}</div></summary>
+        <p class="report-page-lead">依這位學員全部匯入的紀錄自動篩出需要再確認的項目（不受類型篩選與報告選取影響），只檢查放射診斷五站（一般攝影、CT、MRI、Angio、Mammo），放射治療與核醫不納入；這些是提醒，不代表判定。</p>
+
+        ${findingTimelineHtml(result)}
 
         <h4 class="consistency-heading">一、教學機會</h4>
         <div class="report-table-wrap"><table class="report-table consistency-table">
             <thead><tr><th>站別</th><th>期間</th>${CONSISTENCY_COUNT_TYPES.map(type => `<th>${type}</th>`).join('')}<th>狀態</th></tr></thead>
             <tbody>${opportunity.map(row => `<tr><th scope="row">${esc(row.station)}</th><td>${esc(row.from)}<br>至 ${esc(row.to)}</td>${CONSISTENCY_COUNT_TYPES.map(type => countCell(row, type)).join('')}<td><span class="growth-status ${statusClass[row.status]}">${esc(row.status)}</span></td></tr>`).join('')}</tbody>
         </table></div>
-        <p class="growth-note">格內為「實際/預期」張數，預期為各站完成輪訓的最少張數（依現有學員紀錄推得，可在 analysis.js 的 EXPECTED_COUNTS 修改）。最後一張表單距資料最新日期 30 天內的站視為進行中。${unlisted.length ? `未設基準的站：${unlisted.map(row => esc(row.station)).join('、')}。` : ''}名冊以外、完全沒有紀錄的站無法偵測。</p>
+        <p class="growth-note">格內為「實際/預期」張數，進度條是完成比例，未達預期的格子標紅；預期為各站完成輪訓的最少張數（依現有學員紀錄推得，可在 analysis.js 的 EXPECTED_COUNTS 修改）。最後一張表單距資料最新日期 30 天內的站視為進行中。${unlisted.length ? `未設基準的站：${unlisted.map(row => esc(row.station)).join('、')}。` : ''}名冊以外、完全沒有紀錄的站無法偵測。</p>
         <h4 class="consistency-heading">回饋內容</h4>
         ${consistencyFeedbackHtml(result.feedback)}
         <p class="growth-note">逐欄檢查（表現良好、建議加強、OPA1–3 回饋），只用固定規則比對文字，不經過 AI：只寫「無」或「注意病人安全」「儀器操作熟練」等通用句為空泛欄位；只寫評量項目名稱（如「影像處理與品質保證」）；以「檢查項目：」「檢查目的：」開頭的貼上檢查單；同一欄同一點寫兩次；同一張表兩欄相同；與這位學員較早的回饋完全相同，或 15 字以上且相似度達 85%。回饋是否切題無法用規則判斷，請以這些提醒為線索再看原文。</p>
 
         <h4 class="consistency-heading">二、評分內部矛盾</h4>
         ${consistencyScoringHtml(result.scoring)}
-        <p class="growth-note">DOPS 與 EPA 測的是不同的東西（單一操作的分數 vs. 整項任務可放手到什麼程度），不會一一對應；DOPS 觀察的是檢查操作本身，因此只與 EPA 的 OPA2（執行檢查）對照，只列出明顯落差：OPA2 升 3 級以上但 DOPS 前後 3 張平均變化不到 3 分，或 DOPS 最後 3 張平均 85 分以上但最近一次 OPA2 仍在 3a 以下。OPA1–3 是不同階段，同一張表各階段等級不同、或三項同分都屬正常，不列為矛盾；換教師跳升以同一個 OPA 前後比較；Milestone 與 EPA 落差只在 EPA 各階段都指向相反方向時列出。</p>
+        <p class="growth-note">DOPS 與 EPA 測的是不同的東西（單一操作的分數 vs. 整項任務可放手到什麼程度），不會一一對應；DOPS 觀察的是檢查操作本身，因此只與 EPA 的 OPA2（執行檢查）對照，只列出明顯落差：OPA2 升 3 級以上但 DOPS 前後 3 張平均變化不到 3 分，或 DOPS 最後 3 張平均 85 分以上但最近一次 OPA2 仍未達 3a（公版 PGY 最低要求）。已結束的站（最後一張表單距學員最新紀錄超過 30 天，且有 3 張以上 DOPS、2 張以上 Mini-CEX），DOPS 與 Mini-CEX 最後 3 張平均都在 85 分以上，最後一次 OPA2 卻停在 3a–3c，列為「高分但未放手」：3a、3b 為明顯未放手，3c 為接近獨立。OPA1–3 是不同階段，同一張表各階段等級不同、或三項同分都屬正常，不列為矛盾；換教師跳升以同一個 OPA 前後比較；Milestone 與 EPA 落差只在 EPA 各階段都指向相反方向時列出。</p>
 
         <h4 class="consistency-heading">三、分數與評語矛盾</h4>
-        ${consistencyFindingTable(result.comment, '未發現 EPA 等級與評語相互矛盾的情形。')}
-        <p class="growth-note">只檢查 EPA：3c 以上卻在 OPA 評語寫「需協助」「需在旁指導」「無法獨立」「不熟練」等；2b 以下卻沒有任何改善建議。</p>
+        ${consistencyFindingTable(result.comment, '未發現分數或等級與評語相互矛盾的情形。')}
+        <p class="growth-note">EPA：OPA 評語只用了其他等級的公版用語（2a 共同完成、2b 適時協助、3a 逐項確認、3b 重點確認、3c 無須確認、4 獨立執行、5 執行教學），比所給等級低，或高 2 級以上；評語同時有所給等級和其他等級的用語，是在逐項描述，不列出；寫未來期許的句子（「以期」「未來」「潛力」等）不算。3c 以上卻寫「需協助」「無法獨立」「不熟練」等，或寫「有時會漏」「偶爾忘記」「忙起來會漏」（「不會漏」不算）；2b 以下卻沒有任何改善建議。DOPS、Mini-CEX：有分數，但評語寫「還未操作」「未實際操作」等。</p>
 
         <h4 class="consistency-heading">四、各站成長數據</h4>
-        ${growthDetailsHtml(typeof computeStationGrowth === 'function' ? computeStationGrowth(records) : [])}
-    </div>`, gridId);
-}
-
-function teacherCopiesHtml(copies) {
-    const esc = escapeAssessmentText;
-    if (!copies.length) return '<p class="consistency-empty">沒有在不同學員之間一字不差的回饋。</p>';
-    const byTeacher = groupBy(copies, item => item.teachers.join('、'));
-    const rows = copies.map(item => `<tr><td>${esc(item.teachers.join('、'))}</td><td>${esc(item.stations.join('、'))}</td><td>${item.uses.map(use => `${esc(use.student)} ${esc(use.date)} ${esc(use.type)} ${esc(use.field)}`).join('<br>')}</td><td>${esc(item.text.replace(/\s+/g, ' ').slice(0, 80))}${item.text.length > 80 ? '…' : ''}</td></tr>`).join('');
-    return `<details class="consistency-fold"><summary><span class="consistency-issue consistency-review">跨學員相同回饋</span> 共 ${copies.length} 段：${Object.entries(byTeacher).map(([teacher, list]) => `${esc(teacher)} ${list.length} 段`).join('、')}</summary>
-        <div class="report-table-wrap"><table class="report-table consistency-table"><thead><tr><th>教師</th><th>站別</th><th>出現在</th><th>內容</th></tr></thead><tbody>${rows}</tbody></table></div></details>
-        <p class="growth-note">15 字以上、去掉標點空白後一字不差的回饋。描述個人表現的觀察不會兩位學員完全相同，較晚的那份可能看不出該學員的實際表現；共同的教學提醒則可能是合理的重複，請看原文判斷。</p>`;
+        ${growthDetailsHtml(typeof computeStationGrowth === 'function' ? computeStationGrowth(records).filter(row => typeof isDiagnosticStation !== 'function' || isDiagnosticStation(row.station)) : [])}
+    </details></div>`, gridId);
 }
 
 function createTeacherComparisonPage(records, gridId = 'qaGrid') {
@@ -1637,9 +1806,9 @@ function createTeacherComparisonPage(records, gridId = 'qaGrid') {
     const levelRange = (first, last) => first === null ? '—' : `L${formatNumber(first)} → L${formatNumber(last)}`;
     const epaRange = (first, last) => first ? `${first.join('/')} → ${last.join('/')}` : '—';
     const comparisonClass = text => text.startsWith('同一教師') ? 'growth-status-success' : text.startsWith('不同教師') ? 'growth-status-plateau' : 'growth-status-insufficient';
-    createReportPage('report-teacher-comparison', `<div class="record-summary-inner">
-        <h3 class="adaptive-title">跨學員教師評分比較（${result.students.length} 位學員）</h3>
-        <p class="report-page-lead">不同教師評的是不同學員，平均高低不代表誰比較嚴；本頁只列出需要以共同影片校準的地方。</p>
+    createReportPage('report-teacher-comparison', `<div class="record-summary-inner"><details class="qa-page-fold"${QA_FOLD_OPEN ? ' open' : ''}>
+        <summary><h3 class="adaptive-title">跨學員教師評分比較（${result.students.length} 位學員）</h3><span class="qa-fold-hint">點一下展開／收合</span>
+        <p class="report-page-lead">不同教師評的是不同學員，平均高低不代表誰比較嚴；本頁只列出需要以共同影片校準的地方。</p></summary>
 
         <h4 class="consistency-heading">建議優先校準的教師</h4>
         ${result.calibration.length ? `<ul class="consistency-list">${result.calibration.map(item => `<li><strong>${esc(item.teacher)}</strong>：${item.reasons.map(esc).join('；')}</li>`).join('')}</ul>` : '<p class="consistency-empty">沒有需要優先校準的教師。</p>'}
@@ -1653,15 +1822,180 @@ function createTeacherComparisonPage(records, gridId = 'qaGrid') {
                 <td>${esc(epaRange(row.epaFirst, row.epaLast))}</td><td>${esc(levelRange(row.milestoneFirst, row.milestoneLast))}</td></tr>`).join('')).join('')}</tbody>
         </table></div>
 
-        <h4 class="consistency-heading">相同回饋出現在不同學員</h4>
-        ${teacherCopiesHtml(result.copies || [])}
-
         <h4 class="consistency-heading">各教師的全項同分比例</h4>
+        ${uniformRateBarsHtml(result.teachers)}
+        <details class="consistency-fold"><summary>各教師評過的學員與站別</summary>
         <div class="report-table-wrap"><table class="report-table consistency-table">
             <thead><tr><th>教師</th><th>Milestone＋EPA 張數</th><th>Milestone 全項同分</th><th>比例</th><th>評過的學員</th><th>站別</th></tr></thead>
             <tbody>${result.teachers.map(row => `<tr><th scope="row">${esc(row.teacher)}</th><td>${row.forms}</td><td>${row.uniform}/${row.milestoneForms}</td><td class="${row.milestoneForms >= 4 && row.uniformRate >= 0.5 ? 'consistency-short' : ''}">${Math.round(row.uniformRate * 100)}%</td><td>${row.students.map(esc).join('、')}</td><td>${row.stations.map(esc).join('、')}</td></tr>`).join('')}</tbody>
-        </table></div>
+        </table></div></details>
         <p class="growth-note">全項同分：Milestone 12 項給同一個等級（EPA 的 OPA1–3 是不同階段，三項同分屬正常，不計入）。比例偏高不代表評錯，但表示這些表單無法看出各能力之間的差異。Milestone 4 張以上且比例達 50% 者列入校準建議。</p>
+    </details></div>`, gridId);
+}
+
+// One bar per teacher, stacked by kind of finding; a bar links to that teacher's section below.
+// Built from HTML rather than SVG so the bars follow the window width while the text keeps the page's
+// own size (an SVG viewBox scales its text with the window).
+function teacherReviewChartHtml(review) {
+    const esc = escapeAssessmentText;
+    const rows = review.teachers.filter(row => row.total);
+    if (!rows.length) return '';
+    const max = Math.max(...rows.map(row => row.total));
+    const BAR_SHARE = 70; // the longest bar takes this % of the track; the rest holds its label
+    const bars = rows.map(row => {
+        const index = review.teachers.indexOf(row);
+        const segments = review.categories.map((category, k) => {
+            const value = row.categories[category.key];
+            return value ? `<span class="teacher-bar-segment" style="width:${(value / max * BAR_SHARE).toFixed(2)}%;background:${SERIES_COLORS[k]}" title="${esc(row.teacher)}：${esc(category.label)} ${value} 件"></span>` : '';
+        }).join('');
+        const rate = row.rate === null ? '' : `・每百張 ${formatNumber(row.rate)}（${row.forms} 張）`;
+        return `<a class="teacher-bar-row" href="#teacher-review-${index}" onclick="return openTeacherReview(${index})"><span class="teacher-bar-name">${esc(row.teacher)}</span>
+            <span class="teacher-bar-track">${segments}<span class="teacher-bar-value">${row.total} 件${rate}</span></span></a>`;
+    }).join('');
+    return `<div class="teacher-review-legend">${review.categories.map((category, k) => `<span><i style="background:${SERIES_COLORS[k]}"></i>${esc(category.label)} ${category.count}</span>`).join('')}</div>
+        <div class="teacher-review-chart" role="img" aria-label="各教師逐筆列出的項目件數，依類別堆疊">${bars}</div>`;
+}
+
+const qaStudentLink = name => `<a href="#" class="qa-student-link" data-student="${escapeAssessmentText(name)}" onclick="return openQaStudent(this.dataset.student)" title="跳到這位學員的一致性檢查">${escapeAssessmentText(name)}</a>`;
+
+// Trainee × station: OPA2 of the last EPA at each station, against the 3a minimum and the 4 target.
+function releaseMatrixHtml(matrix) {
+    const esc = escapeAssessmentText;
+    if (!matrix.stations.length) return '';
+    const band = level => level === null ? 'none' : level < 4 ? 'below' : level < 7 ? 'between' : 'reached';
+    const cell = item => {
+        if (!item) return '<td class="matrix-cell matrix-empty"></td>';
+        const classes = ['matrix-cell', `release-${band(item.level)}`, item.inProgress ? 'matrix-running' : ''].filter(Boolean).join(' ');
+        if (item.level === null) return `<td class="${classes}" title="有輪訓紀錄，沒有評 OPA2 的 EPA">—</td>`;
+        const tag = item.release ? `<span class="release-flag release-flag-${item.release}">${item.release === 'clear' ? '明顯未放手' : '接近獨立'}</span>` : '';
+        const title = `最後一次 EPA：${item.date}，${item.teacher}；共 ${item.forms} 張${item.inProgress ? '；本站進行中' : ''}${item.release ? '；DOPS、Mini-CEX 高分但未放手' : ''}`;
+        return `<td class="${classes}" title="${esc(title)}"><strong>${esc(item.label)}</strong>${item.inProgress ? '<small>進行中</small>' : ''}${tag}</td>`;
+    };
+    return `<div class="matrix-legend"><span><i class="release-below"></i>未達 3a</span><span><i class="release-between"></i>3a–3c</span><span><i class="release-reached"></i>達 4</span><span><i class="matrix-running-key"></i>進行中</span><span><span class="release-flag release-flag-clear">明顯未放手</span><span class="release-flag release-flag-near">接近獨立</span> DOPS、Mini-CEX 高分但未放手</span></div>
+        <div class="report-table-wrap"><table class="matrix-table">
+        <thead><tr><th>學員</th>${matrix.stations.map(name => `<th>${esc(name)}</th>`).join('')}</tr></thead>
+        <tbody>${matrix.rows.map(row => `<tr><th scope="row">${qaStudentLink(row.student)}</th>${matrix.stations.map(name => cell(row.cells[name])).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+// Trainee × station: forms done against the minimum for a completed rotation.
+function opportunityMatrixHtml(matrix) {
+    const esc = escapeAssessmentText;
+    if (!matrix.stations.length) return '';
+    const statusClass = { '符合': 'opportunity-ok', '進行中': 'opportunity-running', '缺漏': 'opportunity-gap', '無基準': 'opportunity-none' };
+    const cell = item => {
+        if (!item) return '<td class="matrix-cell matrix-empty"></td>';
+        const total = Object.values(item.counts).reduce((sum, value) => sum + value, 0);
+        const missing = item.missing.map(entry => `${entry.type} ${entry.have}/${entry.expected}`).join('、');
+        const title = `${item.from} 至 ${item.to}；${item.status}${missing ? `；不足：${missing}` : ''}`;
+        const body = item.ratio === null ? `<strong>${total} 張</strong><small>無基準</small>`
+            : `<strong>${item.ratio}%</strong><span class="opportunity-bar"><i style="width:${item.ratio}%"></i></span>${missing ? `<small>${esc(missing)}</small>` : ''}`;
+        return `<td class="matrix-cell ${statusClass[item.status] || ''}" title="${esc(title)}">${body}</td>`;
+    };
+    return `<div class="matrix-legend"><span><i class="opportunity-ok"></i>符合</span><span><i class="opportunity-running"></i>進行中</span><span><i class="opportunity-gap"></i>缺漏</span><span><i class="opportunity-none"></i>無基準</span></div>
+        <div class="report-table-wrap"><table class="matrix-table">
+        <thead><tr><th>學員</th>${matrix.stations.map(name => `<th>${esc(name)}</th>`).join('')}</tr></thead>
+        <tbody>${matrix.rows.map(row => `<tr><th scope="row">${qaStudentLink(row.student)}</th>${matrix.stations.map(name => cell(row.cells[name])).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+// Teacher × kind of finding, per 100 forms. Each column is shaded against its own highest value,
+// since the kinds differ a lot in how often they occur.
+const HEATMAP_MIN_FORMS = 30;
+function teacherHeatmapHtml(review) {
+    const esc = escapeAssessmentText;
+    const rows = review.heatmap;
+    if (!rows.length) return '';
+    const columns = review.heatmapColumns;
+    const max = Object.fromEntries(columns.map(column => [column.key, Math.max(0, ...rows.filter(row => row.forms >= HEATMAP_MIN_FORMS).map(row => row.values[column.key] || 0))]));
+    const scoreCount = columns.filter(column => !column.feedback).length;
+    const cell = (row, column) => {
+        const value = row.values[column.key];
+        if (!value) return '<td class="heat-cell heat-zero">·</td>';
+        const strength = max[column.key] ? Math.min(1, value / max[column.key]) : 0;
+        const color = column.feedback ? '180, 83, 9' : '185, 28, 28';
+        return `<td class="heat-cell" style="background:rgba(${color},${(0.08 + strength * 0.62).toFixed(2)});color:${strength > 0.6 ? '#fff' : '#0f172a'}" title="${esc(row.teacher)}：${esc(column.label)} ${row.counts[column.key]} 件／${row.forms} 張">${formatNumber(value)}</td>`;
+    };
+    return `<div class="report-table-wrap"><table class="matrix-table heat-table">
+        <thead><tr><th rowspan="2">教師</th><th rowspan="2">表單</th><th colspan="${scoreCount}">評分一致性</th><th colspan="${columns.length - scoreCount}">回饋品質</th></tr>
+        <tr>${columns.map(column => `<th>${esc(column.label)}</th>`).join('')}</tr></thead>
+        <tbody>${rows.map(row => `<tr class="${row.forms < HEATMAP_MIN_FORMS ? 'heat-few' : ''}"><th scope="row">${esc(row.teacher)}</th><td>${row.forms}${row.forms < HEATMAP_MIN_FORMS ? '<small>張數少</small>' : ''}</td>${columns.map(column => cell(row, column)).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+function teacherHabitsHtml(row) {
+    const esc = escapeAssessmentText;
+    const h = row.habits;
+    const fold = (label, count, note, head, body) => `<details class="consistency-fold"><summary><span class="consistency-issue consistency-review">${label}</span> ${count}${note ? `：${note}` : ''}</summary>
+        <div class="report-table-wrap"><table class="report-table consistency-table"><thead><tr>${head.map(cell => `<th>${cell}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div></details>`;
+    const cut = (value, length = 80) => esc(value.replace(/\s+/g, ' ').slice(0, length)) + (value.length > length ? '…' : '');
+    const items = [];
+    if (h.sameText.length) items.push(fold('同一段評語給不同學員不同等級或分數', `${h.sameText.length} 段`, '',
+        ['出現在', '內容'], h.sameText.map(item => `<tr><td>${item.uses.map(use => `${esc(use.student)} ${esc(use.date)} ${esc(use.station)} ${esc(use.rating)}`).join('<br>')}</td><td>${cut(item.text)}</td></tr>`).join('')));
+    const sameDay = h.sameDay.filter(pair => pair.sameScore || pair.sameText);
+    if (sameDay.length) {
+        const sameText = h.sameDay.filter(pair => pair.sameText).length;
+        const sameScore = h.sameDay.filter(pair => pair.sameScore).length;
+        items.push(fold('同日 DOPS 與 Mini-CEX', `${h.sameDay.length} 對`, `${sameText} 對表現良好文字相同、${sameScore} 對同分`,
+            ['學員', '日期', '站別', 'DOPS／Mini-CEX', '相同之處', '表現良好'], sameDay.map(pair => `<tr><td>${esc(pair.student)}</td><td>${esc(pair.date)}</td><td>${esc(pair.station)}</td><td>${pair.dops}／${pair.miniCex}</td><td>${[pair.sameText ? '文字相同' : '', pair.sameScore ? '同分' : ''].filter(Boolean).join('、')}</td><td>${cut(pair.text, 50)}</td></tr>`).join('')));
+    }
+    if (h.milestoneEpa.length) items.push(fold('一週內 Milestone 偏低、EPA 偏高', `${h.milestoneEpa.length} 次`, '',
+        ['學員', '站別', 'Milestone', 'EPA OPA1–3'], h.milestoneEpa.map(item => `<tr><td>${esc(item.student)}</td><td>${esc(item.station)}</td><td>${esc(item.milestoneDate)} L${formatNumber(item.milestone)}</td><td>${esc(item.epaDate)} ${esc(item.epa)}</td></tr>`).join('')));
+    if (h.lowPraise.length) items.push(fold('低分卻寫高度肯定', `${h.lowPraise.length} 張`, '',
+        ['學員', '日期', '站別', '表單', '分數', '表現良好'], h.lowPraise.map(item => `<tr><td>${esc(item.student)}</td><td>${esc(item.date)}</td><td>${esc(item.station)}</td><td>${esc(item.type)}</td><td>${item.score}</td><td>${cut(item.text, 60)}</td></tr>`).join('')));
+    if (h.copies.length) items.push(fold('跨學員一字不差的回饋', `${h.copies.length} 段`, '',
+        ['出現在', '內容'], h.copies.map(item => `<tr><td>${item.uses.map(use => `${esc(use.student)} ${esc(use.date)} ${esc(use.type)} ${esc(use.field)}`).join('<br>')}</td><td>${cut(item.text)}</td></tr>`).join('')));
+    return items.length ? items.join('') : '<p class="consistency-empty">沒有發現填寫習慣上的問題。</p>';
+}
+
+function teacherFindingTable(findings) {
+    const esc = escapeAssessmentText;
+    if (!findings.length) return '<p class="consistency-empty">沒有逐筆列出的項目。</p>';
+    return `<div class="report-table-wrap"><table class="report-table consistency-table">
+        <thead><tr><th>學員</th><th>日期</th><th>站別</th><th>表單</th><th>問題</th><th>內容</th></tr></thead>
+        <tbody>${findings.map(item => `<tr data-category="${esc(item.category)}"><td>${esc(item.student)}</td><td>${esc(item.date)}</td><td>${esc(item.station)}</td><td>${esc(item.type)}</td><td><span class="consistency-issue consistency-${esc(item.severity)}">${esc(item.issue)}</span></td><td>${esc(item.detail)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function createTeacherReviewPage(records, gridId = 'qaGrid') {
+    if (typeof computeTeacherReview !== 'function') return;
+    const review = computeTeacherReview(records);
+    if (!review.teachers.length) return;
+    const esc = escapeAssessmentText;
+    const summary = [
+        ...review.categories.map(category => [category.label, `${category.count} 件`, category.count]),
+        ['高分但未放手', `明顯 ${review.release.clear} 站、接近獨立 ${review.release.near} 站`, review.release.clear + review.release.near],
+        ['進行中、未判斷', `${review.inProgress.length} 站`, 0]
+    ].map(([label, value, n]) => `<div class="consistency-chip${n ? ' has-issue' : ''}"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
+    const filter = `<label class="teacher-review-filter">只看：<select onchange="this.closest('.teacher-review').dataset.show = this.value">
+        <option value="all">全部類別</option>${review.categories.map(category => `<option value="${esc(category.key)}">${esc(category.label)}</option>`).join('')}</select></label>`;
+    const sections = review.teachers.map((row, index) => {
+        const habitTotal = row.habitCount;
+        return `<details class="consistency-fold teacher-review-block" id="teacher-review-${index}">
+            <summary><strong>${esc(row.teacher)}</strong>　逐筆 ${row.total} 件${row.rate !== null ? `（每百張 ${formatNumber(row.rate)}）` : ''}・填寫習慣 ${habitTotal} 項・${row.forms} 張表單、${row.students.length} 位學員
+                ${review.categories.filter(category => row.categories[category.key]).map(category => `<span class="teacher-review-tag" style="border-color:${SERIES_COLORS[review.categories.indexOf(category)]}">${esc(category.label)} ${row.categories[category.key]}</span>`).join('')}</summary>
+            <h5 class="teacher-review-subhead">填寫習慣</h5>
+            ${teacherHabitsHtml(row)}
+            <h5 class="teacher-review-subhead">逐筆列出</h5>
+            ${teacherFindingTable(row.findings)}
+        </details>`;
+    }).join('');
+    const inProgress = review.inProgress.length ? `進行中、尚未判斷是否放手的站：${review.inProgress.map(item => `${esc(item.student)} ${esc(item.station)}`).join('、')}。` : '';
+
+    createReportPage('report-teacher-review', `<div class="record-summary-inner teacher-review" data-show="all">
+        <h3 class="adaptive-title">依教師檢視（${review.students.length} 位學員）</h3>
+        <p class="report-page-lead">只檢查放射診斷五站。這些是需要再看原文的提醒，不代表判定；每位教師評的學員與站別不同，件數多寡也受表單張數影響，請同時看每百張的比例。</p>
+        <div class="consistency-summary">${summary}</div>
+        <h4 class="consistency-heading">放手程度：各站最後一次 EPA 的 OPA2</h4>
+        ${releaseMatrixHtml(review.releaseMatrix)}
+        <p class="growth-note">目標是 4（完訓時可獨立執行），3a 是公版 PGY 最低要求。「—」是有輪訓紀錄但沒有評 OPA2 的 EPA；空白是沒有輪到這站。滑鼠移到格子上可看最後一次評量的日期與教師。</p>
+        <h4 class="consistency-heading">教學機會：各站表單完成度</h4>
+        ${opportunityMatrixHtml(review.opportunityMatrix)}
+        <p class="growth-note">百分比是各類表單達到預期張數的比例（超過預期的不多算）；格內列出不足的表單。最後一張表單距學員最新紀錄 30 天內為進行中。</p>
+        <h4 class="consistency-heading">各教師逐筆列出的件數</h4>
+        ${teacherReviewChartHtml(review)}
+        <h4 class="consistency-heading">各教師每百張表單的問題件數</h4>
+        ${teacherHeatmapHtml(review)}
+        <p class="growth-note">每一欄依該欄最高值上色，顏色越深表示這類問題在這位教師的表單裡越常見；回饋品質用橘色、評分一致性用紅色。表單少於 ${HEATMAP_MIN_FORMS} 張的教師比例不穩定，不參與上色基準。</p>
+        <p class="growth-note">點長條可展開並跳到該教師的明細；明細預設收合，點教師名稱展開。「換教師或換站時等級跳動」記在跳動後的教師。填寫習慣不計入長條：同一段評語給不同學員不同等級（EPA OPA 評語 15 字以上，或 DOPS、Mini-CEX、CbD 兩欄合計 20 字以上、分數差 5 分以上）；同日同一位學員的 DOPS 與 Mini-CEX 表現良好文字相同（同分只列出，不計入，因為同日表現本來就可能相近）；同一週內 Milestone 平均 L2 以下、EPA 各階段卻都在 3b 以上；74 分以下卻寫「熟練」「獨立」「優異」等（學前評量不算）；15 字以上的回饋一字不差地出現在不同學員。${inProgress}</p>
+        <h4 class="consistency-heading">各教師明細 ${filter}</h4>
+        ${sections}
     </div>`, gridId);
 }
 
@@ -2629,6 +2963,7 @@ function togglePresentationMode(force) {
     const on = force ?? !document.body.classList.contains('presenting');
     if (on === document.body.classList.contains('presenting')) return;
     document.body.classList.toggle('presenting', on);
+    if (currentReportSvgWidth() !== reportSvgWidth && currentViewMode() === 'chart') generateExhibitionDashboard({ refreshSelector: false });
     const exitButton = document.getElementById('exitPresentButton');
     if (exitButton) exitButton.hidden = !on;
     const nav = document.getElementById('presentNav');
@@ -2668,8 +3003,15 @@ if (typeof document !== 'undefined' && document.addEventListener) {
     });
 }
 if (typeof window !== 'undefined' && window.addEventListener) {
+    let redrawTimer = null;
     window.addEventListener('resize', () => {
         if (document.body?.classList?.contains('presenting')) fitPresentPage(presentPages()[presentIndex]);
+        // Redraw the report once the window settles, if its SVGs would now be noticeably wider or narrower.
+        clearTimeout(redrawTimer);
+        redrawTimer = setTimeout(() => {
+            if (currentViewMode() !== 'chart' || printingReport || document.getElementById('printContainer')) return;
+            if (Math.abs(currentReportSvgWidth() - reportSvgWidth) >= 40) generateExhibitionDashboard({ refreshSelector: false });
+        }, 300);
     });
 }
 
@@ -2727,6 +3069,7 @@ function printAccreditationReport() {
         }
 
         if (document.getElementById('printContainer')) return;
+        printingReport = true;
         generateExhibitionDashboard({ refreshSelector: false, reportRecords: reportData });
         prepareChartsForPrint();
         chartGrid.insertBefore(printHeader, chartGrid.firstChild);
@@ -2763,6 +3106,7 @@ function printAccreditationReport() {
                 delete el.dataset.printHidden;
             });
             window.onafterprint = null;
+            printingReport = false;
             if (currentViewMode() === 'chart') generateExhibitionDashboard();
         };
 

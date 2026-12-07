@@ -1,30 +1,6 @@
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
-
-const scriptFiles = ['import.js', 'app.js'];
-
-function makeElement() {
-    const classes = new Set();
-    return {
-        innerHTML: '',
-        textContent: '',
-        value: 'all',
-        hidden: false,
-        dataset: {},
-        className: '',
-        classList: {
-            add: (...names) => names.forEach(name => classes.add(name)),
-            remove: (...names) => names.forEach(name => classes.delete(name)),
-            contains: name => classes.has(name)
-        },
-        addEventListener() {},
-        appendChild() {},
-        click() {},
-        remove() {}
-    };
-}
+const { loadApp } = require('./harness.cjs');
 
 function makeFile(name, content, onText) {
     return {
@@ -37,50 +13,13 @@ function makeFile(name, content, onText) {
 }
 
 function createHarness() {
-    const elements = new Map();
     const alerts = [];
-    const document = {
-        body: { children: [], appendChild() {}, removeChild() {} },
-        getElementById(id) {
-            if (!elements.has(id)) elements.set(id, makeElement());
-            return elements.get(id);
-        },
-        querySelectorAll() { return []; },
-        createElement() { return makeElement(); }
-    };
-    elements.set('progressOverlay', makeElement());
-    elements.get('progressOverlay').hidden = true;
-    elements.set('importStatus', makeElement());
-    const context = {
-        console,
-        document,
-        window: {},
-        confirm: () => true,
-        alert: message => alerts.push(message),
-        setTimeout: () => 1,
-        clearTimeout() {},
-        Math,
-        Date,
-        JSON,
-        Promise,
-        Array,
-        Set,
-        Object,
-        String,
-        Number,
-        Boolean,
-        RegExp,
-        parseFloat,
-        isNaN,
-        Chart: function Chart() {}
-    };
-    context.globalThis = context;
-    vm.createContext(context);
-    for (const filename of scriptFiles) {
-        vm.runInContext(fs.readFileSync(path.join(__dirname, '..', filename), 'utf8'), context, { filename });
-    }
-    vm.runInContext('switchView = function () {}; generateExhibitionDashboard = function () {};', context);
-    return { context, elements, alerts };
+    const { context, nodes, run } = loadApp({
+        globals: { confirm: () => true, alert: message => alerts.push(message), Chart: function Chart() {} },
+        nodes: { progressOverlay: { hidden: true } }
+    });
+    run('switchView = function () {}; generateExhibitionDashboard = function () {};');
+    return { context, nodes, alerts };
 }
 
 function selectedIds(context) {
@@ -98,7 +37,7 @@ async function importFiles(context, files) {
 }
 
 async function run() {
-    const { context, elements, alerts } = createHarness();
+    const { context, nodes, alerts } = createHarness();
     const parseResults = new Map([
         ['same-a', { id: 'record-a', type: 'DOPS', studentName: '甲', scoreRaw: '90', details: ['generated-a'] }],
         ['same-b', { id: 'record-b', type: 'DOPS', studentName: '甲', scoreRaw: '90', details: ['generated-b'] }],
@@ -114,16 +53,16 @@ async function run() {
     let importStartedState;
     let summary = await importFiles(context, [makeFile('same-a.csv', 'same-a', () => {
         importStartedState = {
-            overlayHidden: elements.get('progressOverlay').hidden,
-            statusText: elements.get('importStatus').textContent
+            overlayHidden: nodes.progressOverlay.hidden,
+            statusText: nodes.importStatus.textContent
         };
     })]);
     assert.strictEqual(summary.added, 1);
     assert.strictEqual(vm.runInContext('historyData.length', context), 1);
     assert.deepStrictEqual(selectedIds(context), ['record-a']);
     assert.deepStrictEqual(importStartedState, { overlayHidden: false, statusText: '' });
-    assert.strictEqual(elements.get('importStatus').dataset.state, 'success');
-    assert.strictEqual(elements.get('importStatus').textContent, formattedSummary(context, summary));
+    assert.strictEqual(nodes.importStatus.dataset.state, 'success');
+    assert.strictEqual(nodes.importStatus.textContent, formattedSummary(context, summary));
 
     // Repeating the same file does not add a second record.
     summary = await importFiles(context, [makeFile('same-a.csv', 'same-a')]);
@@ -165,25 +104,25 @@ async function run() {
     assert.strictEqual(summary.added, 1);
     assert.strictEqual(summary.failedFiles.length, 1);
     assert.ok(summary.failedFiles.includes('broken.csv'));
-    assert.strictEqual(elements.get('progressOverlay').hidden, true);
-    assert.strictEqual(elements.get('importStatus').dataset.state, 'partial');
-    assert.strictEqual(elements.get('importStatus').textContent, formattedSummary(context, summary));
-    assert.strictEqual(elements.get('fileInput').value, '');
+    assert.strictEqual(nodes.progressOverlay.hidden, true);
+    assert.strictEqual(nodes.importStatus.dataset.state, 'partial');
+    assert.strictEqual(nodes.importStatus.textContent, formattedSummary(context, summary));
+    assert.strictEqual(nodes.fileInput.value, '');
 
     // Duplicate-only imports are successful, not partial or error outcomes.
     summary = await importFiles(context, [makeFile('same-a.csv', 'same-a')]);
     assert.strictEqual(summary.added, 0);
     assert.strictEqual(summary.duplicates, 1);
-    assert.strictEqual(elements.get('importStatus').dataset.state, 'success');
-    assert.strictEqual(elements.get('importStatus').textContent, formattedSummary(context, summary));
+    assert.strictEqual(nodes.importStatus.dataset.state, 'success');
+    assert.strictEqual(nodes.importStatus.textContent, formattedSummary(context, summary));
 
     // A batch with no valid records is an error outcome.
     summary = await importFiles(context, [makeFile('broken-again.csv', 'parse-error')]);
     assert.strictEqual(summary.added, 0);
     assert.strictEqual(summary.duplicates, 0);
     assert.strictEqual(summary.failedFiles.length, 1);
-    assert.strictEqual(elements.get('importStatus').dataset.state, 'error');
-    assert.strictEqual(elements.get('importStatus').textContent, formattedSummary(context, summary));
+    assert.strictEqual(nodes.importStatus.dataset.state, 'error');
+    assert.strictEqual(nodes.importStatus.textContent, formattedSummary(context, summary));
     assert.deepStrictEqual(alerts, []);
 
     // Clear resets filters and selection so the app can be reused.
@@ -191,8 +130,8 @@ async function run() {
     assert.strictEqual(vm.runInContext('historyData.length', context), 0);
     assert.deepStrictEqual(selectedIds(context), []);
     assert.deepStrictEqual(JSON.parse(vm.runInContext('JSON.stringify([currentFilter, currentTrainingFilter, currentInstrumentFilter, chartSelectionInitialized])', context)), ['all', 'all', 'all', false]);
-    assert.strictEqual(elements.get('importStatus').textContent, '');
-    assert.strictEqual(elements.get('importStatus').dataset.state, undefined);
+    assert.strictEqual(nodes.importStatus.textContent, '');
+    assert.strictEqual(nodes.importStatus.dataset.state, undefined);
     assert.deepStrictEqual(alerts, []);
 
     console.log('selection/import tests passed');
