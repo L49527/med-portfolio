@@ -503,6 +503,30 @@
             [true, true, true, true, true, false, false]);
     }
 
+    // UGY rotations are short: one form per station reads as 單次評量, not 資料不足; a form with no levels
+    // is 未評. PGY with one form is still 資料不足.
+    {
+        const { computeStationGrowth } = require('../analysis.js');
+        const station = program => [
+            form({ type: 'EPA', instrumentType: 'MRI', trainingProgram: program, opaScores: { 1: '2b', 2: '2a', 3: '' } }),
+            form({ type: 'Milestone', instrumentType: 'MRI', trainingProgram: program, milestoneLevels: levels('2') }),
+            form({ type: 'Milestone', instrumentType: 'CT', trainingProgram: program, milestoneLevels: {} })
+        ];
+        const read = program => {
+            const rows = computeStationGrowth(station(program));
+            const mri = rows.find(row => row.station === 'MRI');
+            return [mri.milestone.status, ...mri.epa.opa.map(item => item.status), rows.find(row => row.station === 'CT').milestone.status];
+        };
+        assert.deepEqual(read('UGY'), ['單次評量', '單次評量', '單次評量', '未評', '未評']);
+        assert.deepEqual(read('PGY'), ['資料不足', '資料不足', '資料不足', '未評', '資料不足']);
+        // PGY rotate through 放射治療 and 核醫 briefly too: one form there is 單次評量 as well.
+        const short = computeStationGrowth([
+            form({ type: 'EPA', title: 'EPA1-放射治療輔具製作(放射治療)', instrumentType: '模具製作', trainingProgram: 'PGY', opaScores: { 1: '3a', 2: '', 3: '' } }),
+            form({ type: 'EPA', title: 'EPA1-正子電腦斷層造影檢查(PET/CT)', instrumentType: '核醫造影', trainingProgram: 'PGY', opaScores: { 1: '3a', 2: '3a', 3: '3a' } })
+        ]);
+        assert.deepEqual(short.map(row => row.epa.opa[0].status), ['單次評量', '單次評量']);
+    }
+
     // Release gaps leave UGY out even when DOPS and Mini-CEX stay high and OPA2 stops at 3a–3c.
     {
         const station = (student, program) => [
