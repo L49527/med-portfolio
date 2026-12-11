@@ -148,7 +148,14 @@
         return DEFAULT_TARGETS[kind];
     }
 
-    function describeChange(values, target) {
+    // Short rotations write few forms by design, so one form is the expected amount, not a shortage: it
+    // is read as 單次評量 (and a form without levels as 未評). Short means every UGY station, and for PGY
+    // every station outside the five 放射診斷 ones (放射治療, 核醫 and the like). Only a PGY at a
+    // diagnostic station with one form is 資料不足.
+    const isShortRotation = station => station.program === 'UGY' || !isDiagnosticStation(station.name);
+    function describeChange(values, target, short = false) {
+        if (short && values.every(value => value === null || value === undefined)) return '未評';
+        if (short && values.length === 1 && values[0] !== null) return '單次評量';
         if (values.length < 2) return '資料不足';
         const first = values[0];
         const last = values[values.length - 1];
@@ -183,7 +190,7 @@
             itemCount: scored.length,
             // Every form in the station, for the chart: the 12-item average per attempt.
             series: snapshots.map((snapshot, index) => ({ date: snapshot.date, teacher: snapshot.teacher, value: summaryValues[index] })),
-            status: describeChange(summaryValues, target)
+            status: describeChange(summaryValues, target, isShortRotation(station))
         };
     }
 
@@ -210,7 +217,7 @@
                     startedAbove,
                     crossedAt: crossedIndex < 0 ? null : { index: rated[crossedIndex].form + 1, date: list[rated[crossedIndex].form].date },
                     target,
-                    status: series.length ? describeChange(series, target) : '未評',
+                    status: series.length ? describeChange(series, target, isShortRotation(station)) : '未評',
                     reach: series.length ? epaReach(series[series.length - 1], target) : null
                 };
             }),
@@ -369,7 +376,7 @@
             return {
                 student, program, target, points, segments, changes,
                 first: values[0], last: values[values.length - 1],
-                status: describeChange(values, target)
+                status: describeChange(values, target, program === 'UGY')
             };
         }).sort((a, b) => a.student.localeCompare(b.student));
     }

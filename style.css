@@ -115,6 +115,7 @@ body {
 .growth-status-progress { background: #fef3c7; color: #92400e; }
 .growth-status-plateau { background: #fee2e2; color: #991b1b; }
 .growth-status-insufficient { background: #e2e8f0; color: #475569; }
+.growth-status-single { background: #e0e7ff; color: #3730a3; }
 .growth-tag {
     display: inline-block;
     margin: 0 0.2rem 0.25rem 0;

@@ -1174,6 +1174,8 @@ function growthStatusClass(status) {
         '進步中未達標': 'growth-status-progress',
         '持平或下降': 'growth-status-plateau',
         '資料不足': 'growth-status-insufficient',
+        '單次評量': 'growth-status-single',
+        '未評': 'growth-status-insufficient',
         '進步': 'growth-status-progress',
         '下降': 'growth-status-plateau',
         '持平': 'growth-status-plateau'
@@ -1208,9 +1210,11 @@ function growthFlagsHtml(row) {
 const GROWTH_STATUS_COLORS = {
     '持續達標': ['#d1fae5', '#065f46'], '剛達標': ['#cffafe', '#155e75'], '進步中未達標': ['#fef3c7', '#92400e'],
     '持平或下降': ['#fee2e2', '#991b1b'], '資料不足': ['#e2e8f0', '#475569'], '進步': ['#fef3c7', '#92400e'],
-    '下降': ['#fee2e2', '#991b1b'], '持平': ['#fee2e2', '#991b1b']
+    '下降': ['#fee2e2', '#991b1b'], '持平': ['#fee2e2', '#991b1b'],
+    // UGY: one form per station is the expected amount, shown without judgement.
+    '單次評量': ['#e0e7ff', '#3730a3'], '未評': ['#e2e8f0', '#475569']
 };
-const GROWTH_STATUS_SHORT = { '持續達標': '持續達標', '剛達標': '剛達標', '進步中未達標': '進步中', '持平或下降': '持平/下降', '資料不足': '資料不足', '進步': '進步', '下降': '下降', '持平': '持平' };
+const GROWTH_STATUS_SHORT = { '持續達標': '持續達標', '剛達標': '剛達標', '進步中未達標': '進步中', '持平或下降': '持平/下降', '資料不足': '資料不足', '進步': '進步', '下降': '下降', '持平': '持平', '單次評量': '單次評量', '未評': '未評' };
 
 // The diagnostic EPAs split one examination into three stages, each rated on its own scale.
 const OPA_STAGE_NAMES = { 1: '檢查前準備', 2: '執行檢查', 3: '檢查後處置' };
