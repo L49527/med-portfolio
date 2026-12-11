@@ -797,11 +797,14 @@ function renderEpaCharts(sName, sData) {
     const opaLabels = ['OPA 1', 'OPA 2', 'OPA 3'];
     const instGroups = groupBy(records, record => record.instrumentType || '未指定儀器');
 
+    // 放射治療 EPAs rate the whole task once (kept in the OPA1 slot): one series named 整體任務.
+    const wholeTask = inst => typeof isWholeTaskStation === 'function' && isWholeTaskStation(inst);
+    const laneName = (j, whole) => (whole ? '整體任務' : `OPA ${j}`);
     // A trend needs two attempts: an instrument with a single EPA is shown only in the summary chart below.
     Object.entries(instGroups).filter(([, list]) => list.length > 1).forEach(([inst, list]) => {
-        const trend = [1, 2, 3].map(j => ({
-            label: seriesRangeLabel(`OPA ${j}`, list.map(record => opaValue(record.opaScores?.[j])), formatOpa),
-            legendName: `OPA ${j}`, legendRange: seriesRange(list.map(record => opaValue(record.opaScores?.[j])), formatOpa),
+        const trend = (wholeTask(inst) ? [1] : [1, 2, 3]).map(j => ({
+            label: seriesRangeLabel(laneName(j, wholeTask(inst)), list.map(record => opaValue(record.opaScores?.[j])), formatOpa),
+            legendName: laneName(j, wholeTask(inst)), legendRange: seriesRange(list.map(record => opaValue(record.opaScores?.[j])), formatOpa),
             data: list.map(record => opaValue(record.opaScores?.[j])),
             borderColor: SERIES_COLORS[j - 1], backgroundColor: SERIES_COLORS[j - 1],
             tension: 0.1, pointRadius: 5, spanGaps: true
@@ -826,8 +829,9 @@ function renderEpaCharts(sName, sData) {
             const labels = instNames.map(inst => [inst, `第 ${groups[inst].length} 次 ${shortDate(latestOf(inst).date)}`]);
             // Short rotations (some UGY/PGY stations) assess only OPA 1, so a blank OPA is not an unscored one:
             // it gets no bar and no gap (skipNull), and an OPA blank for every instrument is left out.
-            const latest = [1, 2, 3].map(j => ({
-                label: `OPA ${j}`,
+            const whole = instNames.every(wholeTask);
+            const latest = (whole ? [1] : [1, 2, 3]).map(j => ({
+                label: laneName(j, whole),
                 data: instNames.map(inst => opaValue(latestOf(inst).opaScores?.[j])),
                 backgroundColor: SERIES_COLORS[j - 1], borderColor: SERIES_COLORS[j - 1],
                 borderWidth: 1, borderRadius: 5, maxBarThickness: 30, skipNull: true
@@ -1145,14 +1149,18 @@ function growthMilestoneHtml(milestone) {
     return lines.join('');
 }
 
+// 放射治療 EPAs have one whole-task level (kept in the OPA1 slot), no OPA stages.
+const growthEpaLanes = epa => (epa.wholeTask ? [[epa.opa[0], '整體任務']] : epa.opa.map((item, index) => [item, `OPA${index + 1}`]));
+
 function growthEpaHtml(epa) {
     if (!epa.count) return '—';
+    if (epa.wholeTask) return `<div>整體任務：${epa.opa[0].count ? growthRange(epa.opa[0].first, epa.opa[0].last, growthOpa) : '未評'}</div>`;
     return epa.opa.map((item, index) => `<div>OPA${index + 1}：${item.count ? growthRange(item.first, item.last, growthOpa) : '未評'}</div>`).join('');
 }
 
 function growthCrossedHtml(epa) {
     if (!epa.count) return '—';
-    return epa.opa.map((item, index) => `<div>OPA${index + 1}：${!item.count ? '未評' : item.startedAbove
+    return growthEpaLanes(epa).map(([item, name]) => `<div>${name}：${!item.count ? '未評' : item.startedAbove
         ? '起點已在 3a 以上'
         : item.crossedAt
             ? `第 ${item.crossedAt.index} 次（${escapeAssessmentText(item.crossedAt.date)}）`
@@ -1174,8 +1182,8 @@ function growthStatusClass(status) {
 
 function growthJudgmentHtml(row) {
     const statuses = [`Milestone：${row.milestone.status}`];
-    if (row.epa.count) row.epa.opa.forEach((item, index) => { if (item.count) statuses.push(`OPA${index + 1}：${item.status}`); });
-    const reach = row.epa.count ? row.epa.opa.map((item, index) => item.count && item.reach ? `OPA${index + 1} ${item.reach}` : '').filter(Boolean) : [];
+    if (row.epa.count) growthEpaLanes(row.epa).forEach(([item, name]) => { if (item.count) statuses.push(`${name}：${item.status}`); });
+    const reach = row.epa.count ? growthEpaLanes(row.epa).map(([item, name]) => item.count && item.reach ? `${name} ${item.reach}` : '').filter(Boolean) : [];
     return statuses.map(status => {
         const label = status.split('：')[1];
         return `<span class="growth-status ${growthStatusClass(label)}">${escapeAssessmentText(status)}</span>`;
@@ -1210,13 +1218,20 @@ const OPA_STAGE_NAMES = { 1: '檢查前準備', 2: '執行檢查', 3: '檢查後
 /* EPA: a grid of separate panels, one row per OPA stage and one column per station. EPA rates the
  * station's own examination and each OPA is its own stage, so no line ever runs from one panel to the
  * next: a lower start at a new station is expected, and only the climb inside a panel is read. */
+// Stations with OPA1–3 (放射診斷, 核醫) share one grid; 放射治療 gets its own one-row grid for the whole task.
 function growthEpaGridSvg(rows) {
+    const rated = rows.filter(row => row.epa.count);
+    return epaGridSvg(rated.filter(row => !row.epa.wholeTask), false)
+        + epaGridSvg(rated.filter(row => row.epa.wholeTask), true);
+}
+
+function epaGridSvg(stations, wholeTask) {
     const esc = escapeAssessmentText;
-    const stations = rows.filter(row => row.epa.count);
     if (!stations.length) return '';
+    const lanes = wholeTask ? [0] : [0, 1, 2];
     const W = reportSvgWidth, labelW = 104, gap = 12, headerH = 26, cellH = 112, rowGap = 14, right = 8;
     const cellW = (W - labelW - right - gap * (stations.length - 1)) / stations.length;
-    const H = headerH + 3 * cellH + 2 * rowGap + 8;
+    const H = headerH + lanes.length * cellH + (lanes.length - 1) * rowGap + 8;
     const [min, max] = [0.5, 8.5];
     const pad = 16; // room for the latest value label above the highest point
     const parts = [];
@@ -1224,12 +1239,13 @@ function growthEpaGridSvg(rows) {
         const x0 = labelW + column * (cellW + gap);
         parts.push(`<text x="${x0 + cellW / 2}" y="${headerH - 9}" text-anchor="middle" class="growth-svg-station">${esc(row.station)}</text>`);
     });
-    [0, 1, 2].forEach(opaIndex => {
+    lanes.forEach(opaIndex => {
         const y0 = headerH + opaIndex * (cellH + rowGap);
         const y = value => y0 + pad + (cellH - pad - 4) * (1 - (value - min) / (max - min));
         const color = SERIES_COLORS[opaIndex];
-        parts.push(`<text x="0" y="${y0 + cellH / 2 - 4}" class="growth-svg-lane" fill="${color}">OPA${opaIndex + 1}</text>`);
-        parts.push(`<text x="0" y="${y0 + cellH / 2 + 12}" class="growth-svg-rowname">${OPA_STAGE_NAMES[opaIndex + 1]}</text>`);
+        const laneName = wholeTask ? '整體任務' : `OPA${opaIndex + 1}`;
+        parts.push(`<text x="0" y="${y0 + cellH / 2 - 4}" class="growth-svg-lane" fill="${color}">${laneName}</text>`);
+        if (!wholeTask) parts.push(`<text x="0" y="${y0 + cellH / 2 + 12}" class="growth-svg-rowname">${OPA_STAGE_NAMES[opaIndex + 1]}</text>`);
         stations.forEach((row, column) => {
             const x0 = labelW + column * (cellW + gap);
             const item = row.epa.opa[opaIndex];
@@ -1262,7 +1278,7 @@ function growthEpaGridSvg(rows) {
             parts.push(`<path d="${points.map((entry, index) => `${index ? 'L' : 'M'}${px(index).toFixed(1)},${y(entry.value).toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="2"/>`);
             points.forEach((entry, index) => {
                 const latest = index === points.length - 1;
-                parts.push(`<circle cx="${px(index)}" cy="${y(entry.value)}" r="${latest ? 5.5 : 4}" fill="${attemptColor(index, points.length)}" stroke="${latest ? LATEST_BORDER : '#fff'}" stroke-width="${latest ? 2 : 1.2}"><title>${esc(`${row.station} ${entry.date} ${entry.teacher}：OPA${opaIndex + 1} ${formatOpa(entry.value)}`)}</title></circle>`);
+                parts.push(`<circle cx="${px(index)}" cy="${y(entry.value)}" r="${latest ? 5.5 : 4}" fill="${attemptColor(index, points.length)}" stroke="${latest ? LATEST_BORDER : '#fff'}" stroke-width="${latest ? 2 : 1.2}"><title>${esc(`${row.station} ${entry.date} ${entry.teacher}：${laneName} ${formatOpa(entry.value)}`)}</title></circle>`);
                 if (latest) parts.push(`<text x="${px(index)}" y="${y(entry.value) - 9}" text-anchor="middle" class="growth-svg-value-latest">${esc(formatOpa(entry.value))}</text>`);
             });
             // The reading of this panel, in its own corner.
@@ -1281,9 +1297,10 @@ function growthEpaGridSvg(rows) {
             }
         });
     });
-    const title = 'EPA 信賴等級：各站、各 OPA 分開看';
+    const title = wholeTask ? '放射治療 EPA 信賴等級：整體任務（不分 OPA）' : 'EPA 信賴等級：各站、各 OPA 分開看';
+    const ariaDetail = wholeTask ? '每格是一個放射治療 EPA 的整體任務' : '每格是一站的一個 OPA';
     return `<figure class="growth-chart"><figcaption>${title}</figcaption>
-        <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}，每格是一站的一個 OPA，由第 1 次到最近一次" class="growth-svg">${parts.join('')}</svg></figure>`;
+        <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}，${ariaDetail}，由第 1 次到最近一次" class="growth-svg">${parts.join('')}</svg></figure>`;
 }
 
 /* Milestone: items are mostly shared across stations, so the whole training is one curve. Each station
@@ -1484,6 +1501,7 @@ function createGrowthOverviewPage(studentName, records) {
     const epaNote = allUgy
         ? 'EPA 評的是各站自己的檢查，每格是一站的一個 OPA，格與格之間不相連。UGY（實習生）的最低要求是 1（僅隨側觀察），深色虛線畫在 1；PGY 的 3a 最低要求與目標 4 不適用於 UGY。'
         : `EPA 評的是各站自己的檢查，每格是一站的一個 OPA，格與格之間不相連：換站後從較低等級開始是預期中的（OPA2 執行檢查、OPA3 檢查後處置多半是該站的專業），只看每格內最後是否達到目標。目標是 4（完訓時可獨立執行），淺色點線是公版 PGY 最低要求 3a；未達目標的格子在右上角標出「達 3a 未達 4」或「未達 3a」。${someUgy ? 'UGY 期間的站只要求 1（僅隨側觀察），這些格子的深色虛線畫在 1，不畫 3a。' : ''}`;
+    const wholeTaskNote = epaRows.some(row => row.epa.wholeTask) ? '<p class="growth-note">放射治療的 EPA 依公版只評「整體任務」一個等級，不分 OPA，另列一張圖；核醫與放射診斷一樣分 OPA1–3，PET/CT 與 SPECT 各算一站。</p>' : '';
     createReportPage('report-growth', `<div class="record-summary-inner">
         <h3 class="adaptive-title">【${esc(studentName)}】成長總覽</h3>
         <p class="report-page-lead">點由淺到深是第 1 次到最近一次評量，加框的是最近一次；深色虛線為目標，橘色虛線為換教師的位置。</p>
@@ -1491,6 +1509,7 @@ function createGrowthOverviewPage(studentName, records) {
             ${allUgy ? '' : pgyLegend}</div>
         ${growthEpaGridSvg(rows)}
         <p class="growth-note">${epaNote}</p>
+        ${wholeTaskNote}
         ${milestoneJourneySvg(journey)}
         ${journey && journey.points.length > 1 ? `<p class="growth-note">Milestone 多為各站共同的項目，所以整個訓練期連成一條：同一站內為實線，換站處為虛線；換站時小幅下降再回升是合理的。各站的期間標在站名下方。${journey.program === 'UGY' ? 'UGY（實習生）的 Milestone 不設目標，只看變化，所以沒有目標線。' : ''}</p>` : ''}
         ${milestoneItemsSvg(journey)}

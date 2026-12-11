@@ -76,6 +76,20 @@
         return null;
     };
     const stationName = value => STATION_ALIASES[text(value)] || text(value);
+    // 放射治療 EPAs (official 放射治療組 version) rate the whole task once, with no OPA stages; the export
+    // puts that one level in the OPA1 column. The importer names their stations after the five EPAs.
+    const WHOLE_TASK_STATIONS = Object.freeze(['放射治療', '模具製作', '模擬攝影', '放射治療品保', '放射治療計畫']);
+    const isWholeTaskStation = value => WHOLE_TASK_STATIONS.includes(stationName(value));
+    // 核醫 EPA1 (PET/CT) and EPA2 (SPECT) are both filed under 核醫造影, but they are different tasks:
+    // each gets its own station so one is never read as a later attempt of the other.
+    function growthStation(record) {
+        const station = stationName(record?.instrumentType || record?.station);
+        if (station !== '核醫造影' || recordType(record || {}) !== 'EPA') return station;
+        const title = text(record.title).toUpperCase();
+        if (title.includes('PET')) return 'PET/CT';
+        if (title.includes('SPECT') || title.includes('單光子')) return 'SPECT';
+        return station;
+    }
     // The consistency tool checks the five 放射診斷 rotations only (一般攝影 includes its second
     // quarter): the targets and level readings were confirmed for these, not for 放射治療 or 核醫.
     const DIAGNOSTIC_STATIONS = Object.freeze(['一般攝影', '一般診斷攝影-第二季', 'CT', 'MRI', 'Angio', 'Mammo']);
@@ -200,7 +214,8 @@
                     reach: series.length ? epaReach(series[series.length - 1], target) : null
                 };
             }),
-            count: list.length
+            count: list.length,
+            wholeTask: isWholeTaskStation(station.name)
         };
     }
 
@@ -257,7 +272,7 @@
 
         (Array.isArray(records) ? records : []).forEach(record => {
             const student = text(record?.studentName || record?.student || record?.student_name);
-            const station = stationName(record?.instrumentType || record?.station);
+            const station = growthStation(record);
             const type = recordType(record || {});
             if (!OBSERVATION_TYPES.has(type)) return;
             const key = `${student}\u0000${station}`;
@@ -364,7 +379,7 @@
         text, average, validDate, stationName, isDiagnosticStation, DIAGNOSTIC_ORDER: DIAGNOSTIC_STATIONS, recordType, milestoneLevels, opaLevels, targetFor, trainingProgram,
         OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, DEFAULT_TARGETS, EPA_MINIMUM, OPA_STAGES, computeMilestoneJourney
     };
-    return { computeStationGrowth, computeMilestoneJourney, MILESTONE_STATION_DROP, STATION_ALIASES, DIAGNOSTIC_STATIONS, isDiagnosticStation, TARGET_MILESTONES, CORE_COMPETENCIES, CORE_MAP, OPA_VALUE_MAP, OPA_STAGES, helpers };
+    return { computeStationGrowth, computeMilestoneJourney, MILESTONE_STATION_DROP, STATION_ALIASES, DIAGNOSTIC_STATIONS, isDiagnosticStation, WHOLE_TASK_STATIONS, isWholeTaskStation, TARGET_MILESTONES, CORE_COMPETENCIES, CORE_MAP, OPA_VALUE_MAP, OPA_STAGES, helpers };
 })();
     const consistency = (function createConsistencyApi(h, computeStationGrowth) {
     const { text, average, validDate, stationName, isDiagnosticStation, DIAGNOSTIC_ORDER, recordType, milestoneLevels, opaLevels, targetFor, trainingProgram,
@@ -1142,6 +1157,7 @@
         root.MILESTONE_STATION_DROP = api.MILESTONE_STATION_DROP;
         root.STATION_ALIASES = api.STATION_ALIASES;
         root.isDiagnosticStation = api.isDiagnosticStation;
+        root.isWholeTaskStation = api.isWholeTaskStation;
         root.computeConsistency = api.computeConsistency;
         root.compareTeachers = api.compareTeachers;
         root.computeTeacherReview = api.computeTeacherReview;
