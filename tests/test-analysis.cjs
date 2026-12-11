@@ -466,6 +466,14 @@
         assert.equal(ugyRow.program, 'UGY');
         assert.deepEqual(ugyRow.epa.opa.map(item => item.target), [1, 1, 1]);
         assert.deepEqual(ugyRow.epa.opa.map(item => item.reach), ['達 1', '達 1', '達 1']);
+        // UGY have no Milestone target: no items counted as reached, and the reading is a plain change.
+        assert.equal(ugyRow.milestone.target, null);
+        assert.equal(ugyRow.milestone.metCount, null);
+        assert.equal(growth.find(row => row.student === '新進人員').milestone.target, 4);
+        const { computeMilestoneJourney } = require('../analysis.js');
+        const journeys = computeMilestoneJourney(records);
+        assert.equal(journeys.find(item => item.student === '實習生').target, null);
+        assert.equal(journeys.find(item => item.student === '新進人員').target, 4);
         assert.deepEqual(growth.find(row => row.student === '新進人員').epa.opa.map(item => item.reach), ['未達 3a', '未達 3a', '未達 3a']);
         // A trainee with no 訓練類別 is read as PGY, as before.
         assert.equal(computeStationGrowth(trainee('未標示', '')).find(row => row.station === 'CT').program, 'PGY');
@@ -782,6 +790,9 @@
     assert.doesNotMatch(ugyEpaSvg, /公版 PGY 最低要求 3a|fill="#fee2e2" opacity/);
     assert.doesNotMatch(ugyHtml, /需直接監督（2b 以下）/);
     assert.match(ugyHtml, /UGY（實習生）的最低要求是 1（僅隨側觀察）/);
+    assert.doesNotMatch(ugyHtml, /growth-svg-target/, 'no Milestone target line for UGY');
+    assert.match(ugyHtml, /UGY（實習生）的 Milestone 不設目標，只看變化/);
+    assert.doesNotMatch(run('growthDetailsHtml(computeStationGrowth(ugyFixture))'), /最近一次達標/);
     console.log('PASS: growth report section, station table, flags, plateau details, and explanatory note');
 }
 
