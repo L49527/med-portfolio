@@ -438,6 +438,56 @@
         assert.equal(issues(results.find(item => item.student === '學員乙').scoring, 'DOPS、Mini-CEX 高分但未放手').length, 0);
     }
 
+    // UGY (實習生) only need EPA 1 (僅隨側觀察): growth reads against 1, and the rules that judge EPA
+    // against 3a or 4 leave them out. The same records marked PGY still raise every finding.
+    {
+        const { computeStationGrowth, computeTeacherReview } = require('../analysis.js');
+        const trainee = (student, program) => [
+            ...[85, 86, 87, 86, 87, 88].map((score, i) => form({ studentName: student, trainingProgram: program, date: day(i), scoreRaw: String(score) })),
+            ...[86, 87, 88].map((score, i) => form({ studentName: student, trainingProgram: program, type: 'Mini-CEX', date: day(i + 6), scoreRaw: String(score) })),
+            form({ studentName: student, trainingProgram: program, type: 'Milestone', date: '2026-01-20', milestoneLevels: levels('4') }),
+            form({ studentName: student, trainingProgram: program, type: 'EPA', date: '2026-01-10', opaScores: { 1: '1', 2: '2a', 3: '1' } }),
+            form({ studentName: student, trainingProgram: program, type: 'EPA', date: '2026-01-20', opaScores: { 1: '2a', 2: '2b', 3: '2a' } }),
+            // A later station so CT counts as finished.
+            form({ studentName: student, trainingProgram: program, instrumentType: 'MRI', date: '2026-04-01', scoreRaw: '80' })
+        ];
+        const records = [...trainee('實習生', '醫事放射UGY'), ...trainee('新進人員', 'PGY')];
+        const results = computeConsistency(records);
+        const ugy = results.find(item => item.student === '實習生');
+        const pgy = results.find(item => item.student === '新進人員');
+        assert.equal(ugy.program, 'UGY');
+        assert.equal(pgy.program, 'PGY');
+        const raised = result => ['DOPS 與 EPA 落差', 'Milestone 與 EPA 落差'].map(name => issues(result.scoring, name).length);
+        assert.deepEqual(raised(pgy), [1, 1]);
+        assert.deepEqual(raised(ugy), [0, 0]);
+
+        const growth = computeStationGrowth(records).filter(row => row.station === 'CT');
+        const ugyRow = growth.find(row => row.student === '實習生');
+        assert.equal(ugyRow.program, 'UGY');
+        assert.deepEqual(ugyRow.epa.opa.map(item => item.target), [1, 1, 1]);
+        assert.deepEqual(ugyRow.epa.opa.map(item => item.reach), ['達 1', '達 1', '達 1']);
+        assert.deepEqual(growth.find(row => row.student === '新進人員').epa.opa.map(item => item.reach), ['未達 3a', '未達 3a', '未達 3a']);
+        // A trainee with no 訓練類別 is read as PGY, as before.
+        assert.equal(computeStationGrowth(trainee('未標示', '')).find(row => row.station === 'CT').program, 'PGY');
+
+        const matrix = computeTeacherReview(records).releaseMatrix;
+        assert.equal(matrix.rows.find(row => row.student === '實習生').program, 'UGY');
+    }
+
+    // Release gaps leave UGY out even when DOPS and Mini-CEX stay high and OPA2 stops at 3a–3c.
+    {
+        const station = (student, program) => [
+            ...[85, 86, 87].map((score, i) => form({ studentName: student, trainingProgram: program, date: `2026-01-0${i + 1}`, scoreRaw: String(score) })),
+            ...[86, 87, 88].map((score, i) => form({ studentName: student, trainingProgram: program, type: 'Mini-CEX', date: `2026-01-1${i}`, scoreRaw: String(score) })),
+            form({ studentName: student, trainingProgram: program, type: 'EPA', date: '2026-01-20', opaScores: { 1: '3b', 2: '3a', 3: '3b' } }),
+            form({ studentName: student, trainingProgram: program, instrumentType: 'MRI', date: '2026-04-01', scoreRaw: '80' })
+        ];
+        const results = computeConsistency([...station('實習生', 'UGY'), ...station('新進人員', 'PGY')]);
+        const released = student => issues(results.find(item => item.student === student).scoring, 'DOPS、Mini-CEX 高分但未放手').length;
+        assert.equal(released('新進人員'), 1);
+        assert.equal(released('實習生'), 0);
+    }
+
     // A 3c or higher OPA whose comment says steps are sometimes missed; 「不會漏」 is praise.
     {
         const [result] = computeConsistency([
@@ -722,6 +772,16 @@
     assert.match(itemSvgs[0], /stroke-dasharray="4 4"><title>換站 CT → Angio：放射診斷造影相關知識能力 L4 → L3<\/title>/, 'a station change is a dashed link per sub-item');
     assert.match(itemSvgs[4], /責任擔當 L/);
     assert.match(html, new RegExp(`fill="${run('ATTEMPT_DARK_HEX')}"`, 'i'), 'the latest attempt uses the dark end of the ramp');
+
+    // A UGY trainee: the line sits at 1 (僅隨側觀察), with no 3a line, no supervision zone and no PGY legend.
+    context.ugyFixture = fixture.map(record => ({ ...record, studentName: '實習生', trainingProgram: 'UGY' }));
+    run('generateExhibitionDashboard({ refreshSelector: false, reportRecords: ugyFixture })');
+    const ugyHtml = nodes.chartGrid.children.find(card => card.innerHTML.includes('【實習生】成長總覽')).innerHTML;
+    const [ugyEpaSvg] = ugyHtml.match(/<svg [\s\S]*?<\/svg>/g);
+    assert.match(ugyEpaSvg, /<title>UGY 最低要求 1（僅隨側觀察）<\/title>/);
+    assert.doesNotMatch(ugyEpaSvg, /公版 PGY 最低要求 3a|fill="#fee2e2" opacity/);
+    assert.doesNotMatch(ugyHtml, /需直接監督（2b 以下）/);
+    assert.match(ugyHtml, /UGY（實習生）的最低要求是 1（僅隨側觀察）/);
     console.log('PASS: growth report section, station table, flags, plateau details, and explanatory note');
 }
 
