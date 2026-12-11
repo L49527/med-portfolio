@@ -1,0 +1,3 @@
+.DS_Store
+# Real exports for tools/validate-consistency.cjs: names and comments, never committed.
+validation-data/

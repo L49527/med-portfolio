@@ -219,6 +219,7 @@ body {
 .release-below { background: #fecaca; color: #7f1d1d; }
 .release-between { background: #fde68a; color: #713f12; }
 .release-reached { background: #bbf7d0; color: #14532d; }
+.release-ugy { background: #e2e8f0; color: #334155; }
 .matrix-running { border: 1.5px dashed #64748b; opacity: 0.75; }
 .release-flag { display: inline-block; margin-top: 0.15rem; padding: 0 0.3rem; border-radius: 0.25rem; font-size: 0.7rem; font-weight: 600; color: #fff; }
 .release-flag-clear { background: #b91c1c; }

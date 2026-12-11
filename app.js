@@ -1233,11 +1233,14 @@ function growthEpaGridSvg(rows) {
         stations.forEach((row, column) => {
             const x0 = labelW + column * (cellW + gap);
             const item = row.epa.opa[opaIndex];
+            // UGY only need 1 (僅隨側觀察): no supervision zone and no 3a line, the target line sits at 1.
+            const ugy = row.program === 'UGY';
+            const targetTitle = ugy ? 'UGY 最低要求 1（僅隨側觀察）' : `目標 ${formatOpa(item.target ?? 7)}（可獨立執行）`;
             parts.push(`<rect x="${x0}" y="${y0}" width="${cellW}" height="${cellH}" rx="6" fill="#fff" stroke="#cbd5e1"/>`);
-            parts.push(`<rect x="${x0 + 1}" y="${y(3.5)}" width="${cellW - 2}" height="${y0 + cellH - 1 - y(3.5)}" fill="#fee2e2" opacity="0.55"/>`);
-            parts.push(`<line x1="${x0}" x2="${x0 + cellW}" y1="${y(item.target ?? 7)}" y2="${y(item.target ?? 7)}" stroke="${LATEST_BORDER}" stroke-dasharray="5 4" stroke-width="1.2"><title>目標 ${formatOpa(item.target ?? 7)}（可獨立執行）</title></line>`);
+            if (!ugy) parts.push(`<rect x="${x0 + 1}" y="${y(3.5)}" width="${cellW - 2}" height="${y0 + cellH - 1 - y(3.5)}" fill="#fee2e2" opacity="0.55"/>`);
+            parts.push(`<line x1="${x0}" x2="${x0 + cellW}" y1="${y(item.target ?? 7)}" y2="${y(item.target ?? 7)}" stroke="${LATEST_BORDER}" stroke-dasharray="5 4" stroke-width="1.2"><title>${targetTitle}</title></line>`);
             // The official PGY minimum (3a), lighter than the target.
-            parts.push(`<line x1="${x0}" x2="${x0 + cellW}" y1="${y(4)}" y2="${y(4)}" stroke="#94a3b8" stroke-dasharray="2 3" stroke-width="1"><title>公版 PGY 最低要求 3a</title></line>`);
+            if (!ugy) parts.push(`<line x1="${x0}" x2="${x0 + cellW}" y1="${y(4)}" y2="${y(4)}" stroke="#94a3b8" stroke-dasharray="2 3" stroke-width="1"><title>公版 PGY 最低要求 3a</title></line>`);
             if (column === 0) {
                 [[7, '4'], [4, '3a'], [1, '1']].forEach(([value, label]) => {
                     parts.push(`<text x="${x0 - 4}" y="${y(value) + 4}" text-anchor="end" class="growth-svg-tick-small">${label}</text>`);
@@ -1468,14 +1471,21 @@ function createGrowthOverviewPage(studentName, records) {
     if (!rows.length) return;
     const esc = escapeAssessmentText;
     const journey = typeof computeMilestoneJourney === 'function' ? computeMilestoneJourney(records)[0] : null;
+    const epaRows = rows.filter(row => row.epa.count);
+    const allUgy = epaRows.length > 0 && epaRows.every(row => row.program === 'UGY');
+    const someUgy = epaRows.some(row => row.program === 'UGY');
+    const pgyLegend = `<span class="growth-legend-zone"></span>需直接監督（2b 以下）
+            <span class="growth-legend-minimum"></span>公版 PGY 最低要求 3a`;
+    const epaNote = allUgy
+        ? 'EPA 評的是各站自己的檢查，每格是一站的一個 OPA，格與格之間不相連。UGY（實習生）的最低要求是 1（僅隨側觀察），深色虛線畫在 1；PGY 的 3a 最低要求與目標 4 不適用於 UGY。'
+        : `EPA 評的是各站自己的檢查，每格是一站的一個 OPA，格與格之間不相連：換站後從較低等級開始是預期中的（OPA2 執行檢查、OPA3 檢查後處置多半是該站的專業），只看每格內最後是否達到目標。目標是 4（完訓時可獨立執行），淺色點線是公版 PGY 最低要求 3a；未達目標的格子在右上角標出「達 3a 未達 4」或「未達 3a」。${someUgy ? 'UGY 期間的站只要求 1（僅隨側觀察），這些格子的深色虛線畫在 1，不畫 3a。' : ''}`;
     createReportPage('report-growth', `<div class="record-summary-inner">
         <h3 class="adaptive-title">【${esc(studentName)}】成長總覽</h3>
         <p class="report-page-lead">點由淺到深是第 1 次到最近一次評量，加框的是最近一次；深色虛線為目標，橘色虛線為換教師的位置。</p>
         <div class="growth-legend" aria-hidden="true"><span class="growth-legend-dots">${[0, 1, 2, 3].map(index => `<i style="background:${attemptColor(index, 4)}"></i>`).join('')}</span>第 1 次 → 最近一次
-            <span class="growth-legend-zone"></span>需直接監督（2b 以下）
-            <span class="growth-legend-minimum"></span>公版 PGY 最低要求 3a</div>
+            ${allUgy ? '' : pgyLegend}</div>
         ${growthEpaGridSvg(rows)}
-        <p class="growth-note">EPA 評的是各站自己的檢查，每格是一站的一個 OPA，格與格之間不相連：換站後從較低等級開始是預期中的（OPA2 執行檢查、OPA3 檢查後處置多半是該站的專業），只看每格內最後是否達到目標。目標是 4（完訓時可獨立執行），淺色點線是公版 PGY 最低要求 3a；未達目標的格子在右上角標出「達 3a 未達 4」或「未達 3a」。</p>
+        <p class="growth-note">${epaNote}</p>
         ${milestoneJourneySvg(journey)}
         ${journey && journey.points.length > 1 ? `<p class="growth-note">Milestone 多為各站共同的項目，所以整個訓練期連成一條：同一站內為實線，換站處為虛線；換站時小幅下降再回升是合理的。各站的期間標在站名下方。</p>` : ''}
         ${milestoneItemsSvg(journey)}
@@ -1787,7 +1797,7 @@ function createConsistencyPage(studentName, records, gridId = 'qaGrid') {
 
         <h4 class="consistency-heading">二、評分內部矛盾</h4>
         ${consistencyScoringHtml(result.scoring)}
-        <p class="growth-note">DOPS 與 EPA 測的是不同的東西（單一操作的分數 vs. 整項任務可放手到什麼程度），不會一一對應；DOPS 觀察的是檢查操作本身，因此只與 EPA 的 OPA2（執行檢查）對照，只列出明顯落差：OPA2 升 3 級以上但 DOPS 前後 3 張平均變化不到 3 分，或 DOPS 最後 3 張平均 85 分以上但最近一次 OPA2 仍未達 3a（公版 PGY 最低要求）。已結束的站（最後一張表單距學員最新紀錄超過 30 天，且有 3 張以上 DOPS、2 張以上 Mini-CEX），DOPS 與 Mini-CEX 最後 3 張平均都在 85 分以上，最後一次 OPA2 卻停在 3a–3c，列為「高分但未放手」：3a、3b 為明顯未放手，3c 為接近獨立。OPA1–3 是不同階段，同一張表各階段等級不同、或三項同分都屬正常，不列為矛盾；換教師跳升以同一個 OPA 前後比較；Milestone 與 EPA 落差只在 EPA 各階段都指向相反方向時列出。</p>
+        <p class="growth-note">DOPS 與 EPA 測的是不同的東西（單一操作的分數 vs. 整項任務可放手到什麼程度），不會一一對應；DOPS 觀察的是檢查操作本身，因此只與 EPA 的 OPA2（執行檢查）對照，只列出明顯落差：OPA2 升 3 級以上但 DOPS 前後 3 張平均變化不到 3 分，或 DOPS 最後 3 張平均 85 分以上但最近一次 OPA2 仍未達 3a（公版 PGY 最低要求）。已結束的站（最後一張表單距學員最新紀錄超過 30 天，且有 3 張以上 DOPS、2 張以上 Mini-CEX），DOPS 與 Mini-CEX 最後 3 張平均都在 85 分以上，最後一次 OPA2 卻停在 3a–3c，列為「高分但未放手」：3a、3b 為明顯未放手，3c 為接近獨立。OPA1–3 是不同階段，同一張表各階段等級不同、或三項同分都屬正常，不列為矛盾；換教師跳升以同一個 OPA 前後比較；Milestone 與 EPA 落差只在 EPA 各階段都指向相反方向時列出。UGY（實習生）的 EPA 最低要求是 1（僅隨側觀察），所以「DOPS 高分但 OPA2 未達 3a」「高分但未放手」「Milestone 已達目標、EPA 仍需直接監督」不套用在 UGY。</p>
 
         <h4 class="consistency-heading">三、分數與評語矛盾</h4>
         ${consistencyFindingTable(result.comment, '未發現分數或等級與評語相互矛盾的情形。')}
@@ -1863,18 +1873,19 @@ function releaseMatrixHtml(matrix) {
     const esc = escapeAssessmentText;
     if (!matrix.stations.length) return '';
     const band = level => level === null ? 'none' : level < 4 ? 'below' : level < 7 ? 'between' : 'reached';
-    const cell = item => {
+    // UGY only need 1 (僅隨側觀察), so their cells are not coloured against 3a and 4.
+    const cell = (item, ugy) => {
         if (!item) return '<td class="matrix-cell matrix-empty"></td>';
-        const classes = ['matrix-cell', `release-${band(item.level)}`, item.inProgress ? 'matrix-running' : ''].filter(Boolean).join(' ');
+        const classes = ['matrix-cell', ugy && item.level !== null ? 'release-ugy' : `release-${band(item.level)}`, item.inProgress ? 'matrix-running' : ''].filter(Boolean).join(' ');
         if (item.level === null) return `<td class="${classes}" title="有輪訓紀錄，沒有評 OPA2 的 EPA">—</td>`;
         const tag = item.release ? `<span class="release-flag release-flag-${item.release}">${item.release === 'clear' ? '明顯未放手' : '接近獨立'}</span>` : '';
-        const title = `最後一次 EPA：${item.date}，${item.teacher}；共 ${item.forms} 張${item.inProgress ? '；本站進行中' : ''}${item.release ? '；DOPS、Mini-CEX 高分但未放手' : ''}`;
+        const title = `最後一次 EPA：${item.date}，${item.teacher}；共 ${item.forms} 張${ugy ? '；UGY 最低要求 1，不判斷放手' : ''}${item.inProgress ? '；本站進行中' : ''}${item.release ? '；DOPS、Mini-CEX 高分但未放手' : ''}`;
         return `<td class="${classes}" title="${esc(title)}"><strong>${esc(item.label)}</strong>${item.inProgress ? '<small>進行中</small>' : ''}${tag}</td>`;
     };
-    return `<div class="matrix-legend"><span><i class="release-below"></i>未達 3a</span><span><i class="release-between"></i>3a–3c</span><span><i class="release-reached"></i>達 4</span><span><i class="matrix-running-key"></i>進行中</span><span><span class="release-flag release-flag-clear">明顯未放手</span><span class="release-flag release-flag-near">接近獨立</span> DOPS、Mini-CEX 高分但未放手</span></div>
+    return `<div class="matrix-legend"><span><i class="release-below"></i>未達 3a</span><span><i class="release-between"></i>3a–3c</span><span><i class="release-reached"></i>達 4</span>${matrix.rows.some(row => row.program === 'UGY') ? '<span><i class="release-ugy"></i>UGY（最低要求 1，不判斷放手）</span>' : ''}<span><i class="matrix-running-key"></i>進行中</span><span><span class="release-flag release-flag-clear">明顯未放手</span><span class="release-flag release-flag-near">接近獨立</span> DOPS、Mini-CEX 高分但未放手</span></div>
         <div class="report-table-wrap"><table class="matrix-table">
         <thead><tr><th>學員</th>${matrix.stations.map(name => `<th>${esc(name)}</th>`).join('')}</tr></thead>
-        <tbody>${matrix.rows.map(row => `<tr><th scope="row">${qaStudentLink(row.student)}</th>${matrix.stations.map(name => cell(row.cells[name])).join('')}</tr>`).join('')}</tbody></table></div>`;
+        <tbody>${matrix.rows.map(row => `<tr><th scope="row">${qaStudentLink(row.student)}</th>${matrix.stations.map(name => cell(row.cells[name], row.program === 'UGY')).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
 // Trainee × station: forms done against the minimum for a completed rotation.
@@ -1984,7 +1995,7 @@ function createTeacherReviewPage(records, gridId = 'qaGrid') {
         <div class="consistency-summary">${summary}</div>
         <h4 class="consistency-heading">放手程度：各站最後一次 EPA 的 OPA2</h4>
         ${releaseMatrixHtml(review.releaseMatrix)}
-        <p class="growth-note">目標是 4（完訓時可獨立執行），3a 是公版 PGY 最低要求。「—」是有輪訓紀錄但沒有評 OPA2 的 EPA；空白是沒有輪到這站。滑鼠移到格子上可看最後一次評量的日期與教師。</p>
+        <p class="growth-note">目標是 4（完訓時可獨立執行），3a 是公版 PGY 最低要求；UGY 的最低要求是 1（僅隨側觀察），以灰色顯示、不判斷放手。「—」是有輪訓紀錄但沒有評 OPA2 的 EPA；空白是沒有輪到這站。滑鼠移到格子上可看最後一次評量的日期與教師。</p>
         <h4 class="consistency-heading">教學機會：各站表單完成度</h4>
         ${opportunityMatrixHtml(review.opportunityMatrix)}
         <p class="growth-note">百分比是各類表單達到預期張數的比例（超過預期的不多算）；格內列出不足的表單。最後一張表單距學員最新紀錄 30 天內為進行中。</p>

@@ -31,11 +31,14 @@
     // passed in options still take precedence over the default.
     const DEFAULT_TARGETS = Object.freeze({ milestone: 4, epa: 7 });
     const EPA_MINIMUM = 4;
+    // UGY (實習生) only need to reach 1 (僅隨側觀察): the 3a minimum and the 4 target are for PGY.
+    const UGY_EPA_TARGET = 1;
     const EPA_LEVEL_NAMES = Object.freeze({ 1: '1', 2: '2a', 3: '2b', 4: '3a', 5: '3b', 6: '3c', 7: '4', 8: '5' });
     // Where the latest level stands against the official minimum and the programme target.
     function epaReach(last, target) {
         if (last === null || last === undefined || target === null || target === undefined) return null;
         if (last >= target) return `達 ${EPA_LEVEL_NAMES[target]}`;
+        if (target <= EPA_MINIMUM) return `未達 ${EPA_LEVEL_NAMES[target]}`;
         if (last >= EPA_MINIMUM) return `達 3a 未達 ${EPA_LEVEL_NAMES[target]}`;
         return '未達 3a';
     }
@@ -77,6 +80,14 @@
     const DIAGNOSTIC_STATIONS = Object.freeze(['一般攝影', '一般診斷攝影-第二季', 'CT', 'MRI', 'Angio', 'Mammo']);
     const isDiagnosticStation = value => DIAGNOSTIC_STATIONS.includes(stationName(value));
     const sameValue = values => values.length > 0 && values.every(value => value !== null && value === values[0]);
+
+    // A trainee's programme from the 訓練類別 of the records: any PGY record makes it PGY (the stricter
+    // reading), otherwise UGY when a record says so. Unmarked records are read as PGY, as before.
+    function trainingProgram(records) {
+        const programs = (Array.isArray(records) ? records : []).map(record => text(record?.trainingProgram).toUpperCase());
+        if (programs.some(value => value.includes('PGY'))) return 'PGY';
+        return programs.some(value => value.includes('UGY')) ? 'UGY' : 'PGY';
+    }
 
     function recordType(record) {
         const type = text(record.type).toLowerCase();
@@ -164,7 +175,7 @@
     function buildEpa(records, station) {
         const list = records.filter(record => recordType(record) === 'EPA');
         const values = list.map(opaLevels);
-        const target = targetFor(station.targets, station.name, 'epa');
+        const target = station.program === 'UGY' ? UGY_EPA_TARGET : targetFor(station.targets, station.name, 'epa');
         return {
             series: list.map((record, index) => ({ date: record.date, teacher: text(record.teacherName) || '未註明', values: values[index] })),
             // Each OPA is a stage of its own and is followed on its own line. A blank or N/A OPA
@@ -263,7 +274,8 @@
                 .map((record, index) => ({ record, index }))
                 .sort((a, b) => a.record.date.localeCompare(b.record.date) || a.index - b.index)
                 .map(item => item.record);
-            const station = { name: group.station, targets: group.targets };
+            const program = trainingProgram(ordered);
+            const station = { name: group.station, targets: group.targets, program };
             const milestone = buildMilestone(ordered, station);
             const epa = buildEpa(ordered, station);
             if (!milestone.count && !epa.count) return null;
@@ -271,6 +283,7 @@
             return {
                 student: group.student,
                 station: group.station,
+                program,
                 from: ordered[0].date,
                 to: ordered[ordered.length - 1].date,
                 teachers: [...new Set(assessors.map(record => record.teacherName))],
@@ -343,13 +356,13 @@
 
     // Shared with the consistency checks below so both read stations, form types and levels the same way.
     const helpers = {
-        text, average, validDate, stationName, isDiagnosticStation, DIAGNOSTIC_ORDER: DIAGNOSTIC_STATIONS, recordType, milestoneLevels, opaLevels, targetFor,
+        text, average, validDate, stationName, isDiagnosticStation, DIAGNOSTIC_ORDER: DIAGNOSTIC_STATIONS, recordType, milestoneLevels, opaLevels, targetFor, trainingProgram,
         OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, DEFAULT_TARGETS, EPA_MINIMUM, OPA_STAGES, computeMilestoneJourney
     };
     return { computeStationGrowth, computeMilestoneJourney, MILESTONE_STATION_DROP, STATION_ALIASES, DIAGNOSTIC_STATIONS, isDiagnosticStation, TARGET_MILESTONES, CORE_COMPETENCIES, CORE_MAP, OPA_VALUE_MAP, OPA_STAGES, helpers };
 })();
     const consistency = (function createConsistencyApi(h, computeStationGrowth) {
-    const { text, average, validDate, stationName, isDiagnosticStation, DIAGNOSTIC_ORDER, recordType, milestoneLevels, opaLevels, targetFor,
+    const { text, average, validDate, stationName, isDiagnosticStation, DIAGNOSTIC_ORDER, recordType, milestoneLevels, opaLevels, targetFor, trainingProgram,
         OBSERVATION_TYPES, ASSESSOR_TYPES, SUPERVISION_THRESHOLD, EPA_MINIMUM, OPA_STAGES, computeMilestoneJourney } = h;
 
     // Minimum forms per completed rotation, read off two complete trainees' records (2025–2026).
@@ -616,8 +629,10 @@
             .sort((a, b) => a.uses[0].date.localeCompare(b.uses[0].date));
     }
 
-    /* 2. Internal scoring contradictions */
-    function scoringFor(records, latestDate) {
+    /* 2. Internal scoring contradictions. For UGY the rules that judge EPA against 3a or 4 are left
+     * out: their minimum is 1 (僅隨側觀察), so needing direct supervision is what they are expected to show. */
+    function scoringFor(records, latestDate, program = 'PGY') {
+        const ugy = program === 'UGY';
         const findings = [];
         const assessed = records.filter(record => ASSESSOR_TYPES.has(record.kind));
         assessed.forEach(record => {
@@ -661,7 +676,7 @@
             if (level === null || !rated.length) return;
             const shown = rated.map(item => `OPA${item.index} ${opaLabel(item.value)}`).join('、');
             const target = targetFor({}, milestone.station, 'milestone');
-            if (level >= target && rated.every(item => item.value < SUPERVISION_THRESHOLD)) {
+            if (!ugy && level >= target && rated.every(item => item.value < SUPERVISION_THRESHOLD)) {
                 findings.push(finding(milestone, 'Milestone 與 EPA 落差',
                     `同日 Milestone 平均 L${level} 已達目標，EPA 各階段卻都仍需直接監督（${shown}）`));
             } else if (level <= 2 && rated.every(item => item.value >= 7)) {
@@ -669,8 +684,8 @@
                     `同日 Milestone 平均僅 L${level}，EPA 各階段卻都可獨立執行（${shown}）`));
             }
         });
-        findings.push(...dopsEpaGaps(records));
-        findings.push(...releaseGaps(records, latestDate));
+        findings.push(...dopsEpaGaps(records, ugy));
+        if (!ugy) findings.push(...releaseGaps(records, latestDate));
 
         // Milestone items are mostly shared, so a station change should cost a little, not a level or
         // more. A large dip suggests the new station's teacher reads Milestone as a station-specific scale.
@@ -685,7 +700,7 @@
 
     // Two DOPS–EPA gaps per station: EPA jumps while DOPS stays flat (often a change of teacher or of
     // standard), and DOPS stays high while EPA is still at or below 3a (ask what keeps the teacher close).
-    function dopsEpaGaps(records) {
+    function dopsEpaGaps(records, ugy = false) {
         const findings = [];
         const stations = [...new Set(records.map(record => record.station))];
         stations.forEach(station => {
@@ -704,7 +719,7 @@
                 findings.push(finding(last.record, 'DOPS 與 EPA 落差',
                     `DOPS 平均 ${firstDops} → ${lastDops}（幾乎持平），EPA ${opaName(2)}卻從 ${opaLabel(first.level)} 升到 ${opaLabel(last.level)}${teacherText}`));
             }
-            if (lastDops >= DOPS_EPA.highDops && last.level < EPA_MINIMUM) {
+            if (!ugy && lastDops >= DOPS_EPA.highDops && last.level < EPA_MINIMUM) {
                 findings.push(finding(last.record, 'DOPS 與 EPA 落差',
                     `DOPS 最後 ${DOPS_EPA.window} 張平均 ${lastDops}（偏高），最近一次 EPA ${opaName(2)}仍為 ${opaLabel(last.level)}，未達 3a（公版 PGY 最低要求），可詢問教師執行檢查時是哪個環節還要直接監督`));
             }
@@ -799,12 +814,14 @@
             const list = all.filter(record => isDiagnosticStation(record.station));
             if (!list.length) return null;
             const latestDate = all[all.length - 1].date;
+            const program = trainingProgram(all);
             return {
                 student,
+                program,
                 latestDate,
                 opportunity: opportunityFor(list, latestDate),
                 feedback: feedbackFor(all).filter(item => isDiagnosticStation(item.station)),
-                scoring: scoringFor(list, latestDate),
+                scoring: scoringFor(list, latestDate, program),
                 comment: commentFor(list)
             };
         }).filter(Boolean).sort((a, b) => a.student.localeCompare(b.student));
@@ -1066,6 +1083,7 @@
             stations: stationsSeen.filter(name => prepared.some(record => record.station === name && record.kind === 'EPA')),
             rows: results.map(result => ({
                 student: result.student,
+                program: result.program,
                 cells: Object.fromEntries(stationsSeen.map(name => {
                     const epa = (byStudent.get(result.student) || []).filter(record => record.station === name && record.kind === 'EPA' && ratedOpa(record, 2) !== null);
                     const row = station(result, name);
