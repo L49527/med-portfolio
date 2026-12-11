@@ -32,6 +32,7 @@
     const DEFAULT_TARGETS = Object.freeze({ milestone: 4, epa: 7 });
     const EPA_MINIMUM = 4;
     // UGY (實習生) only need to reach 1 (僅隨側觀察): the 3a minimum and the 4 target are for PGY.
+    // UGY have no Milestone target at all: their Milestones are read as a change only.
     const UGY_EPA_TARGET = 1;
     const EPA_LEVEL_NAMES = Object.freeze({ 1: '1', 2: '2a', 3: '2b', 4: '3a', 5: '3b', 6: '3c', 7: '4', 8: '5' });
     // Where the latest level stands against the official minimum and the programme target.
@@ -155,7 +156,7 @@
         const list = records.filter(record => recordType(record) === 'Milestone');
         const snapshots = list.map(milestoneSnapshot);
         const summaryValues = snapshots.map(snapshot => average(snapshot.levels));
-        const target = targetFor(station.targets, station.name, 'milestone');
+        const target = station.program === 'UGY' ? null : targetFor(station.targets, station.name, 'milestone');
         const last = snapshots[snapshots.length - 1] || null;
         const scored = last ? last.levels.filter(value => value !== null) : [];
         return {
@@ -302,15 +303,17 @@
     const MILESTONE_STATION_DROP = 1; // a dip of a whole level or more at a station change is worth a look
 
     function computeMilestoneJourney(records, options = {}) {
-        const target = options.target ?? DEFAULT_TARGETS.milestone;
+        const pgyTarget = options.target ?? DEFAULT_TARGETS.milestone;
         const byStudent = new Map();
+        const recordsByStudent = new Map();
         (Array.isArray(records) ? records : []).forEach((record, index) => {
             if (!record || recordType(record) !== 'Milestone' || !validDate(record.date)) return;
             const student = text(record.studentName || record.student || record.student_name);
             const station = stationName(record.instrumentType || record.station);
             const value = average(milestoneLevels(record));
             if (!student || !station || value === null) return;
-            if (!byStudent.has(student)) byStudent.set(student, []);
+            if (!byStudent.has(student)) { byStudent.set(student, []); recordsByStudent.set(student, []); }
+            recordsByStudent.get(student).push(record);
             byStudent.get(student).push({ date: text(record.date), station, teacher: text(record.teacherName) || '未註明', value, levels: milestoneLevels(record), core: coreValues(milestoneLevels(record)), index });
         });
         return [...byStudent.entries()].map(([student, list]) => {
@@ -346,8 +349,10 @@
                 };
             });
             const values = points.map(point => point.value);
+            const program = trainingProgram(recordsByStudent.get(student));
+            const target = program === 'UGY' ? null : pgyTarget;
             return {
-                student, target, points, segments, changes,
+                student, program, target, points, segments, changes,
                 first: values[0], last: values[values.length - 1],
                 status: describeChange(values, target)
             };

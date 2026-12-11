@@ -1314,9 +1314,12 @@ function milestoneJourneySvg(journey) {
         parts.push(`<line x1="${left}" x2="${W - right}" y1="${y(value)}" y2="${y(value)}" stroke="#e2e8f0" stroke-opacity="0.8"/>`);
         parts.push(`<text x="${left - 8}" y="${y(value) + 4}" text-anchor="end" class="growth-svg-tick">L${value}</text>`);
     });
-    parts.push(`<line x1="${left}" x2="${W - right}" y1="${y(journey.target)}" y2="${y(journey.target)}" stroke="${LATEST_BORDER}" stroke-dasharray="6 4" stroke-width="1.5"/>`);
-    parts.push(`<text x="${W - right + 6}" y="${y(journey.target) - 2}" class="growth-svg-target">目標</text>`);
-    parts.push(`<text x="${W - right + 6}" y="${y(journey.target) + 12}" class="growth-svg-target">L${journey.target}</text>`);
+    // UGY have no Milestone target, so no target line.
+    if (journey.target !== null && journey.target !== undefined) {
+        parts.push(`<line x1="${left}" x2="${W - right}" y1="${y(journey.target)}" y2="${y(journey.target)}" stroke="${LATEST_BORDER}" stroke-dasharray="6 4" stroke-width="1.5"/>`);
+        parts.push(`<text x="${W - right + 6}" y="${y(journey.target) - 2}" class="growth-svg-target">目標</text>`);
+        parts.push(`<text x="${W - right + 6}" y="${y(journey.target) + 12}" class="growth-svg-target">L${journey.target}</text>`);
+    }
     const { points } = journey;
     const coreAt = parts.length;
     segments.forEach((segment, index) => {
@@ -1406,8 +1409,10 @@ function milestoneCoreItemsSvg(journey, core) {
         parts.push(`<line x1="${left}" x2="${W - right}" y1="${y(value)}" y2="${y(value)}" stroke="#e2e8f0" stroke-opacity="0.8"/>`);
         parts.push(`<text x="${left - 8}" y="${y(value) + 4}" text-anchor="end" class="growth-svg-tick">L${value}</text>`);
     });
-    parts.push(`<line x1="${left}" x2="${W - right}" y1="${y(journey.target)}" y2="${y(journey.target)}" stroke="${LATEST_BORDER}" stroke-dasharray="6 4" stroke-width="1.5"/>`);
-    parts.push(`<text x="${W - right + 6}" y="${y(journey.target) + 4}" class="growth-svg-target">目標 L${journey.target}</text>`);
+    if (journey.target !== null && journey.target !== undefined) {
+        parts.push(`<line x1="${left}" x2="${W - right}" y1="${y(journey.target)}" y2="${y(journey.target)}" stroke="${LATEST_BORDER}" stroke-dasharray="6 4" stroke-width="1.5"/>`);
+        parts.push(`<text x="${W - right + 6}" y="${y(journey.target) + 4}" class="growth-svg-target">目標 L${journey.target}</text>`);
+    }
     items.forEach((itemIndex, order) => {
         const color = SERIES_COLORS[order % SERIES_COLORS.length];
         const name = MILESTONE_ITEM_NAMES[itemIndex];
@@ -1487,7 +1492,7 @@ function createGrowthOverviewPage(studentName, records) {
         ${growthEpaGridSvg(rows)}
         <p class="growth-note">${epaNote}</p>
         ${milestoneJourneySvg(journey)}
-        ${journey && journey.points.length > 1 ? `<p class="growth-note">Milestone 多為各站共同的項目，所以整個訓練期連成一條：同一站內為實線，換站處為虛線；換站時小幅下降再回升是合理的。各站的期間標在站名下方。</p>` : ''}
+        ${journey && journey.points.length > 1 ? `<p class="growth-note">Milestone 多為各站共同的項目，所以整個訓練期連成一條：同一站內為實線，換站處為虛線；換站時小幅下降再回升是合理的。各站的期間標在站名下方。${journey.program === 'UGY' ? 'UGY（實習生）的 Milestone 不設目標，只看變化，所以沒有目標線。' : ''}</p>` : ''}
         ${milestoneItemsSvg(journey)}
         <p class="growth-note">EPA 的 OPA1–3 是同一項檢查的三個階段，各自評定、各自與目標比較，不取最低或合併；未評的 OPA 不計入。Milestone 與 EPA 等級意義不同，不合併計分。</p>
     </div>`);
