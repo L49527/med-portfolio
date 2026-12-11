@@ -482,6 +482,27 @@
         assert.equal(matrix.rows.find(row => row.student === '實習生').program, 'UGY');
     }
 
+    // 放射治療 EPAs rate the whole task once (the export puts it in OPA1); 核醫 PET/CT and SPECT, both filed
+    // under 核醫造影, are separate tasks and never one station's two attempts.
+    {
+        const { computeStationGrowth, isWholeTaskStation } = require('../analysis.js');
+        const epa = (title, instrumentType, date, opaScores) => form({ type: 'EPA', title, instrumentType, date, trainingProgram: 'UGY', opaScores });
+        const rows = computeStationGrowth([
+            epa('EPA5-放射治療計畫-臺灣醫事放射職類可信賴專業活動評量表單(放射治療)', '放射治療計畫', '2026-09-09', { 1: '1', 2: '', 3: '' }),
+            epa('EPA1-正子電腦斷層造影檢查(PET/CT)', '核醫造影', '2026-11-02', { 1: '2a', 2: '2a', 3: '2a' }),
+            epa('EPA2-單光子斷層造影檢查(SPECT)', '核醫造影', '2026-11-03', { 1: '2a', 2: '2b', 3: '2a' }),
+            form({ type: 'DOPS', instrumentType: '核醫造影', date: '2026-11-04', scoreRaw: '80', trainingProgram: 'UGY' })
+        ]);
+        const plan = rows.find(row => row.station === '放射治療計畫');
+        assert.equal(plan.epa.wholeTask, true);
+        assert.equal(plan.epa.opa[0].last, 1);
+        assert.deepEqual(['PET/CT', 'SPECT'].map(name => rows.find(row => row.station === name).epa.count), [1, 1]);
+        assert.equal(rows.find(row => row.station === 'PET/CT').epa.wholeTask, false);
+        assert.ok(!rows.some(row => row.station === '核醫造影' && row.epa.count), 'no merged 核醫造影 EPA station');
+        assert.deepEqual(['放射治療', '模具製作', '模擬攝影', '放射治療品保', '放射治療計畫', 'CT', '核醫造影'].map(isWholeTaskStation),
+            [true, true, true, true, true, false, false]);
+    }
+
     // Release gaps leave UGY out even when DOPS and Mini-CEX stay high and OPA2 stops at 3a–3c.
     {
         const station = (student, program) => [
@@ -793,6 +814,19 @@
     assert.doesNotMatch(ugyHtml, /growth-svg-target/, 'no Milestone target line for UGY');
     assert.match(ugyHtml, /UGY（實習生）的 Milestone 不設目標，只看變化/);
     assert.doesNotMatch(run('growthDetailsHtml(computeStationGrowth(ugyFixture))'), /最近一次達標/);
+    // 放射治療 gets its own one-row grid named 整體任務, with no OPA rows and no stage names.
+    context.rtFixture = [
+        { ...base, studentName: '實習生', trainingProgram: 'UGY', type: 'EPA', title: 'EPA1-放射治療輔具製作-臺灣醫事放射職類可信賴專業活動評量表單(放射治療)', instrumentType: '模具製作', date: '2026-09-04', teacherName: '教師甲', opaScores: { 1: '2b', 2: '', 3: '' } },
+        { ...base, studentName: '實習生', trainingProgram: 'UGY', type: 'EPA', title: 'EPA2-一般診斷攝影檢查-放射診斷', instrumentType: 'X-ray', date: '2026-07-31', teacherName: '教師乙', opaScores: { 1: '2b', 2: '2a', 3: '2b' } }
+    ];
+    const rtGrid = run('growthEpaGridSvg(computeStationGrowth(rtFixture))');
+    const [diagSvg, rtSvg] = rtGrid.match(/<figure[\s\S]*?<\/figure>/g);
+    assert.match(rtSvg, /放射治療 EPA 信賴等級：整體任務（不分 OPA）/);
+    assert.match(rtSvg, /class="growth-svg-lane"[^>]*>整體任務</);
+    assert.doesNotMatch(rtSvg, /OPA[123]|檢查前準備|未評/);
+    assert.match(diagSvg, />X-ray<|>一般攝影</);
+    assert.doesNotMatch(diagSvg, /模具製作/);
+    assert.match(run('growthEpaHtml(computeStationGrowth(rtFixture).find(row => row.station === "模具製作").epa)'), /整體任務：2b/);
     console.log('PASS: growth report section, station table, flags, plateau details, and explanatory note');
 }
 
